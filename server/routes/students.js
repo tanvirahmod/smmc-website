@@ -304,7 +304,10 @@ router.post('/bulk', async (req, res) => {
 // POST /api/students - create single student
 router.post('/', async (req, res) => {
   try {
-    const { class_roll, full_name, mobile_number, session, program, password } = req.body;
+    const { class_roll, full_name, session, program, password } = req.body;
+    // Older callers send the mobile number only as `password` (it doubles as
+    // the initial login password), so accept either field.
+    const mobile_number = String(req.body.mobile_number || password || '').trim();
     
     
     const principal = await requirePrincipal(req, sql);

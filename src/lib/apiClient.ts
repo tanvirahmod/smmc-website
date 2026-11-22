@@ -468,7 +468,10 @@ export async function loginStudent(student_id: string, password: string, program
 }
 
 export async function createStudent(principalId: string, principalPassword: string, class_roll: string, password: string, full_name: string, session: string, program: string): Promise<Student> {
-  return request<Student>('/students', { method: 'POST', body: JSON.stringify({ principalId, principalPassword, class_roll, password, full_name, session, program }) });
+  // The mobile number doubles as the initial password, but the API expects it
+  // as its own `mobile_number` field too — sending only `password` made the
+  // create call fail with "Class roll and mobile number required".
+  return request<Student>('/students', { method: 'POST', body: JSON.stringify({ principalId, principalPassword, class_roll, password, mobile_number: password, full_name, session, program }) });
 }
 
 export async function bulkCreateStudents(principalId: string, principalPassword: string, students: unknown[], session: string, program: string, hscGroup?: string): Promise<{ created: number; skipped: number; message?: string }> {
