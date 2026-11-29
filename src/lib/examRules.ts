@@ -33,7 +33,16 @@ export function getSubjectPassMarks(
   exam: Pick<Exam, 'pass_marks'> | null | undefined,
   subject: string
 ): SubjectPassMarks | undefined {
-  return exam?.pass_marks?.[subject];
+  const marks = exam?.pass_marks;
+  if (!marks) return undefined;
+  const exact = marks[subject];
+  if (exact) return exact;
+  // Subject names are typed by hand both when an exam is created and when its
+  // pass marks are saved, so a casing/whitespace difference must not silently
+  // drop the config and mark every student as passed.
+  const wanted = subject.trim().toLowerCase();
+  const key = Object.keys(marks).find((k) => k.trim().toLowerCase() === wanted);
+  return key ? marks[key] : undefined;
 }
 
 /** Whether a subject uses single-Total entry/display for an exam. */

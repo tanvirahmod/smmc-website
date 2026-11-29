@@ -236,6 +236,11 @@ router.post('/:id/marks', async (req, res) => {
     if (!['present', 'absent', 'expelled'].includes(status)) {
       return res.status(400).json({ error: 'Invalid mark status' });
     }
+
+    // An absent/expelled subject carries no marks: store zeros so no later
+    // total (summary, result sheet) can add stray numbers beside an A/E.
+    const cqValue = status === 'present' ? Number(cq) : 0;
+    const mcqValue = status === 'present' ? Number(mcq) : 0;
     
     const subject = (teacher.subject || '').trim();
     if (!subject) {
@@ -254,9 +259,9 @@ router.post('/:id/marks', async (req, res) => {
     
     const rows = await sql`
       INSERT INTO exam_marks (exam_id, student_id, subject, cq, mcq, status, entered_by)
-      VALUES (${req.params.id}, ${studentId}, ${subject}, ${cq}, ${mcq}, ${status}, ${teacher.teacher_id})
+      VALUES (${req.params.id}, ${studentId}, ${subject}, ${cqValue}, ${mcqValue}, ${status}, ${teacher.teacher_id})
       ON CONFLICT (exam_id, student_id, subject)
-      DO UPDATE SET cq = ${cq}, mcq = ${mcq}, status = ${status}, entered_by = ${teacher.teacher_id}, updated_at = ${new Date().toISOString()}
+      DO UPDATE SET cq = ${cqValue}, mcq = ${mcqValue}, status = ${status}, entered_by = ${teacher.teacher_id}, updated_at = ${new Date().toISOString()}
       RETURNING *
     `;
     res.json({ ...rows[0], cq: Number(rows[0].cq), mcq: Number(rows[0].mcq) });

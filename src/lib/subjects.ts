@@ -169,3 +169,22 @@ export function studentResultGroup(s: {
   if (subjects.some((x) => HUMANITIES_GROUP_MARKERS.includes(x))) return 'Humanities';
   return 'Other';
 }
+
+/**
+ * The single result group an exam belongs to, when its subject list contains
+ * markers from exactly one group (e.g. a Science exam carries Physics).
+ * Returns null when the subjects fit no group or fit several (English/Bangla/
+ * ICT only, or a Degree/Honours department exam): such an exam is not
+ * group-scoped, so every student of its program and session belongs to it.
+ */
+export function inferExamGroup(subjects: string[]): string | null {
+  const names = (subjects || []).map((s) => String(s).trim().toLowerCase());
+  const hasAny = (markers: string[]) =>
+    markers.some((m) => names.includes(m.toLowerCase()));
+  const matched = RESULT_GROUP_ORDER.filter((g) => {
+    if (g === 'Science') return hasAny(SCIENCE_GROUP_MARKERS);
+    if (g === 'Business Studies') return hasAny(BUSINESS_GROUP_MARKERS);
+    return hasAny(HUMANITIES_GROUP_MARKERS);
+  });
+  return matched.length === 1 ? matched[0] : null;
+}

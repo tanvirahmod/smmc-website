@@ -11,7 +11,7 @@ import {
   fetchTeachers, deleteTeacher, fetchStudents, deleteStudent, bulkCreateStudents, bulkDeleteStudents, bulkCreateTeachers,
   toggleTeacherNoticeAccess, updateTeacher,
   createExam, fetchExams, toggleExamActive, deleteExam, updateExamSubjects,
-  updateExamPassMarks, getStudentFails, isTotalOnlySubject,
+  updateExamPassMarks, getStudentFails, getSubjectPassMarks, isTotalOnlySubject,
   fetchExamMarks, fetchStudentsForExamResult,
   fetchPracticalMarks, savePracticalMarks, MAX_PRACTICAL_MARKS,
   fetchDepartmentStaff, saveDepartmentStaff, removeDepartmentStaff,
@@ -23,6 +23,7 @@ import {
   examSubjectsForProgram,
   effectiveFourthSubjectFor,
   studentResultGroup,
+  inferExamGroup,
   RESULT_GROUP_ORDER,
   ALL_SUBJECTS,
 } from '@/lib/subjects';
@@ -33,6 +34,8 @@ import {
   printSummarySheet,
   downloadStudentListPDF,
   downloadStudentListCSV,
+  downloadExamAnalysisCSV,
+  downloadExamAnalysisPDF,
   downloadTeacherListPDF,
   downloadTeacherListCSV,
   resultColumnHeading,
@@ -164,10 +167,21 @@ interface ExamResultRow {
   hasFourth: boolean;
   fourthSubjectIndex: number;
   mainTotal: number;
+  /** Full marks this student can score (null when any subject has none set). */
+  maxTotal: number | null;
   /** Science-only practical marks (single value per student, summed into mainTotal). */
   practical: number;
   hasPractical: boolean;
+  /**
+   * True when the student actually sat at least one subject for this exam: a
+   * present mark row with a non-zero total. A student absent in every subject,
+   * or with no/blank marks, never counts as appeared.
+   */
   anyMarked: boolean;
+  /** The student's own subjects that have no mark row at all. */
+  missingSubjects: string[];
+  /** True when every one of the student's own subjects has a mark row. */
+  complete: boolean;
   rank: string;
   group: string;
   /** Count of failed CQ/MCQ components (only counted for students with marks). */
@@ -177,6 +191,29 @@ interface ExamResultRow {
   expelledCount: number;
 }
 
+/**
+ * Marks a subject row contributes to a total. Absent/expelled rows never add
+ * numbers (older data may still hold them beside the A/E status).
+ */
+function markTotal(m: ExamMark | undefined): number {
+  if (!m || m.status !== 'present') return 0;
+  return (Number(m.cq) || 0) + (Number(m.mcq) || 0);
+}
+
+/**
+ * Full marks configured for one subject (CQ + MCQ, or the single Total for a
+ * total-only subject); undefined when the pass-mark row has no full marks.
+ */
+export function subjectFullMarks(
+  exam: Pick<Exam, 'pass_marks'> | null | undefined,
+  subject: string
+): number | undefined {
+  const pm = getSubjectPassMarks(exam, subject);
+  if (!pm) return undefined;
+  const total = (Number(pm.outOfCq) || 0) + (pm.totalOnly ? 0 : Number(pm.outOfMcq) || 0);
+  return total > 0 ? total : undefined;
+}
+
 /** Exported for reuse and measurement checks. */
 export function buildExamResultRows(
   exam: Exam,
@@ -184,11 +221,33 @@ export function buildExamResultRows(
 ): ExamResultRow[] {
   const practicalMap = new Map<string, number>();
   for (const p of data.practical || []) practicalMap.set(p.student_id, Number(p.marks) || 0);
+  const usesPractical = (data.practical || []).length > 0;
   const rows = data.students.map((student) => {
+    // Subject names come from two hand-typed sources (exam setup and mark
+    // entry), so match case-insensitively everywhere.
     const studentMarks = exam.subjects.map((subj) =>
-      data.marks.find((m) => m.student_id === student.student_id && m.subject === subj)
+      data.marks.find(
+        (m) => m.student_id === student.student_id && m.subject.toLowerCase() === subj.toLowerCase()
+      )
     );
-    const anyMarked = studentMarks.some(Boolean);
+    // A mark row alone is not attendance: a row can be absent/expelled, and a
+    // present row can be blank (0/0) when marks were never given. The student
+    // appears only if at least one subject holds a real mark.
+    const anyMarked = studentMarks.some(
+      (m) => m && m.status === 'present' && (Number(m.cq) || 0) + (Number(m.mcq) || 0) > 0
+    );
+    // Only the subjects this student actually studies are required. A mixed
+    // HSC exam lists every group's electives, and a Humanities student has no
+    // Physics/Accounting marks because they never take those subjects — that
+    // is not an incomplete entry. Profile subjects (main lists, 4th subject,
+    // department) define their own syllabus; a saved mark proves it too.
+    const requiredIndexes = exam.subjects
+      .map((subj, i) => (studentMarks[i] || studentHasSubjectName(student, subj) ? i : -1))
+      .filter((i) => i >= 0);
+    const missingSubjects = requiredIndexes
+      .filter((i) => !studentMarks[i])
+      .map((i) => exam.subjects[i]);
+    const complete = requiredIndexes.length > 0 && missingSubjects.length === 0;
 
     const group = studentResultGroup(student);
     const fourthSubject = effectiveFourthSubject(student, group);
@@ -199,7 +258,7 @@ export function buildExamResultRows(
             m.subject.toLowerCase() === fourthSubject.toLowerCase()
         )
       : undefined;
-    const fourthTotal = fourthMark ? fourthMark.cq + fourthMark.mcq : 0;
+    const fourthTotal = markTotal(fourthMark);
     const fourthBonus = fourthTotal > 40 ? fourthTotal - 40 : 0;
     const fourthSubjectIndex = fourthSubject
       ? exam.subjects.findIndex(
@@ -213,12 +272,32 @@ export function buildExamResultRows(
         // case-insensitively above) so a differently-cased saved value can't
         // slip its marks back into the main total.
         if (i === fourthSubjectIndex) return sum;
-        return sum + (m ? m.cq + m.mcq : 0);
+        return sum + markTotal(m);
       }, 0) + fourthBonus;
 
     // Science only: one practical value per student, summed into the total.
     const hasPractical = group === 'Science' && practicalMap.has(student.student_id);
     const practical = hasPractical ? practicalMap.get(student.student_id) || 0 : 0;
+
+    // Full marks the student can score: every exam subject except their own
+    // 4th (whose marks above 40 are the only part added), plus practical where
+    // the group uses it. Null when a subject has no full marks configured, so
+    // no percentage is shown on a partly configured exam.
+    const subjectFulls = exam.subjects.map((s) => subjectFullMarks(exam, s));
+    const fourthFull = fourthSubjectIndex >= 0 ? subjectFulls[fourthSubjectIndex] : undefined;
+    // Full marks over the student's own subjects only, so a Humanities total
+    // is not measured against Science subjects they never sit.
+    const otherFulls = requiredIndexes
+      .filter((i) => i !== fourthSubjectIndex)
+      .map((i) => subjectFulls[i]);
+    const maxTotal =
+      otherFulls.length > 0 &&
+      otherFulls.every((v) => v != null) &&
+      (fourthSubjectIndex < 0 || fourthFull != null)
+        ? otherFulls.reduce((sum, v) => sum + (v as number), 0)
+          + (fourthFull != null ? Math.max(0, fourthFull - 40) : 0)
+          + (usesPractical && group === 'Science' ? MAX_PRACTICAL_MARKS : 0)
+        : null;
 
     // Fail checks against the exam's per-subject pass marks. Count failed
     // SUBJECTS (a subject fails if any of its CQ/MCQ components fails).
@@ -244,7 +323,8 @@ export function buildExamResultRows(
 
     return {
       student, studentMarks, fourthBonus, hasFourth: !!fourthMark, fourthSubjectIndex,
-      mainTotal: mainTotal + practical, practical, hasPractical, anyMarked, group, failCount,
+      mainTotal: mainTotal + practical, maxTotal, practical, hasPractical, anyMarked,
+      missingSubjects, complete, group, failCount,
       absentCount: absentSubjects.size, expelledCount: expelledSubjects.size,
     };
   });
@@ -255,7 +335,9 @@ export function buildExamResultRows(
   // student who failed any subject shows their fail count instead of a rank.
   const markedByGroup = new Map<string, { id: string; roll: string; total: number }[]>();
   rows.forEach((r) => {
-    if (!r.anyMarked || r.failCount > 0 || r.absentCount > 0 || r.expelledCount > 0) return;
+    // A student with subjects still unmarked has no comparable total, so they
+    // are not ranked (the summary counts them as incomplete, not passed).
+    if (!r.anyMarked || !r.complete || r.failCount > 0 || r.absentCount > 0 || r.expelledCount > 0) return;
     const list = markedByGroup.get(r.group) || [];
     list.push({
       id: r.student.student_id,
@@ -339,82 +421,299 @@ export function moveIdInList(ids: string[], draggedId: string, toIndex: number):
   return rest;
 }
 
+/** Standard HSC-style letter bands, read as a percentage of subject full marks. */
+const SUMMARY_GRADE_BANDS: { label: string; min: number }[] = [
+  { label: 'A+', min: 80 },
+  { label: 'A', min: 70 },
+  { label: 'A-', min: 60 },
+  { label: 'B', min: 50 },
+  { label: 'C', min: 40 },
+  { label: 'D', min: 33 },
+  { label: 'F', min: 0 },
+];
+
 export function buildExamSummary(
   exam: Exam,
   data: { students: Student[]; marks: ExamMark[]; practical?: ExamPracticalMark[] }
 ): ExamSummaryData {
-  const rows = buildExamResultRows(exam, data);
+  // A group-scoped HSC exam (one carrying Physics, Accounting, Civics, …) is
+  // only sat by that group, even though English/Bangla/ICT are shared with the
+  // others, so the rest of the program must not inflate "not appeared".
+  const scope = inferExamGroup(exam.subjects);
+  const students = scope
+    ? data.students.filter((s) => studentResultGroup(s) === scope)
+    : data.students;
+  const rows = buildExamResultRows(exam, {
+    students,
+    marks: data.marks,
+    practical: data.practical,
+  });
   const order = [...RESULT_GROUPS, 'Other'];
   const present = order.filter((g) => rows.some((r) => r.group === g));
   const markOf = (studentId: string, subj: string): ExamMark | undefined =>
     data.marks.find((m) => m.student_id === studentId && m.subject.toLowerCase() === subj.toLowerCase());
+  const rollOf = (r: ExamResultRow): string =>
+    (r.student.class_roll || r.student.student_id || '').trim();
+  const nameOf = (r: ExamResultRow): string => r.student.full_name || 'Profile not updated';
+
+  // Subjects whose pass marks are unset cannot fail anyone (getStudentFails
+  // returns [] for them), so every student looks passed — surface that.
+  const passMarksMissing = exam.subjects.filter((s) => {
+    const pm = getSubjectPassMarks(exam, s);
+    return !pm || (pm.cqPass == null && pm.mcqPass == null);
+  });
+
+  const incompleteStudents: ExamSummaryData['incompleteStudents'] = [];
+
+  const groups = present.map((group) => {
+    const gr = rows.filter((r) => r.group === group);
+    const appearedRows = gr.filter((r) => r.anyMarked);
+    // Mutually exclusive buckets: passed + failed + absent + expelled +
+    // incomplete always adds up to "appeared".
+    const completeRows = appearedRows.filter((r) => r.complete);
+    const passedRows = completeRows.filter(
+      (r) => r.failCount === 0 && r.absentCount === 0 && r.expelledCount === 0
+    );
+    const failedRows = completeRows.filter((r) => r.failCount > 0);
+    const absentRows = completeRows.filter(
+      (r) => r.failCount === 0 && r.absentCount > 0 && r.expelledCount === 0
+    );
+    const expelledRows = completeRows.filter((r) => r.failCount === 0 && r.expelledCount > 0);
+    const incompleteRows = appearedRows.filter((r) => !r.complete);
+    // Averages/toppers only over students who sat every subject.
+    const statsRows = completeRows.filter((r) => r.absentCount === 0 && r.expelledCount === 0);
+    const totals = statsRows.map((r) => r.mainTotal);
+    const percents = statsRows
+      .filter((r) => r.maxTotal)
+      .map((r) => (r.mainTotal / (r.maxTotal as number)) * 100);
+    const assessed = completeRows.length;
+    const passRate = assessed ? (passedRows.length / assessed) * 100 : 0;
+    const top3 = [...passedRows]
+      .sort(
+        (a, b) =>
+          b.mainTotal - a.mainTotal ||
+          rollOf(a).localeCompare(rollOf(b), undefined, { numeric: true })
+      )
+      .slice(0, 3)
+      .map((r) => ({ roll: rollOf(r), name: nameOf(r), total: r.mainTotal }));
+    // Fixed 1..6 buckets, always shown even when a count is zero; extends
+    // further (7, 8, ...) only if a group actually fails that many — never "+".
+    const maxFails = Math.max(6, failedRows.reduce((m, r) => Math.max(m, r.failCount), 0));
+    const failDist = Array.from({ length: maxFails }, (_, i) => ({
+      failedIn: String(i + 1),
+      count: failedRows.filter((r) => r.failCount === i + 1).length,
+    }));
+
+    // Canonical group order first, then any other exam subject that actually
+    // has marks here (spelling variant, elective added later) — never silently
+    // dropped, so a subject with failures cannot vanish from the table.
+    const canonical = (GROUP_SUBJECTS[group] || exam.subjects).filter((s) =>
+      exam.subjects.some((e) => e.toLowerCase() === s.toLowerCase())
+    );
+    const extras = exam.subjects.filter(
+      (e) =>
+        !canonical.some((s) => s.toLowerCase() === e.toLowerCase()) &&
+        gr.some((r) => r.studentMarks.some((m) => m && m.subject.toLowerCase() === e.toLowerCase()))
+    );
+
+    const grades = SUMMARY_GRADE_BANDS.map((b) => ({ grade: b.label, count: 0, share: 0 }));
+    let gradedResults = 0;
+    const subjects = [...canonical, ...extras].map((subj) => {
+      let entered = 0;
+      let present = 0;
+      let passed = 0;
+      let failed = 0;
+      const values: number[] = [];
+      const outOf = subjectFullMarks(exam, subj);
+      for (const r of gr) {
+        const m = markOf(r.student.student_id, subj);
+        if (!m) continue;
+        entered += 1;
+        if (m.status !== 'present') continue;
+        present += 1;
+        const total = (Number(m.cq) || 0) + (Number(m.mcq) || 0);
+        values.push(total);
+        if (getStudentFails(exam, subj, m).length > 0) failed += 1;
+        else passed += 1;
+        if (outOf) {
+          const percent = (total / outOf) * 100;
+          const band =
+            SUMMARY_GRADE_BANDS.find((b) => percent >= b.min) ||
+            SUMMARY_GRADE_BANDS[SUMMARY_GRADE_BANDS.length - 1];
+          const slot = grades.find((g) => g.grade === band.label);
+          if (slot) slot.count += 1;
+          gradedResults += 1;
+        }
+      }
+      return {
+        subject: subj,
+        entered,
+        present,
+        passed,
+        failed,
+        absentExpelled: entered - present,
+        passRate: present ? (passed / present) * 100 : 0,
+        avgMark: values.length ? values.reduce((a, b) => a + b, 0) / values.length : undefined,
+        outOf,
+      };
+    });
+    for (const g of grades) g.share = gradedResults ? (g.count / gradedResults) * 100 : 0;
+
+    for (const r of incompleteRows) {
+      incompleteStudents.push({
+        roll: rollOf(r),
+        name: nameOf(r),
+        group,
+        missing: r.missingSubjects,
+      });
+    }
+
+    const pracValues = group === 'Science' ? gr.filter((r) => r.hasPractical).map((r) => r.practical) : [];
+    return {
+      group,
+      total: gr.length,
+      appeared: appearedRows.length,
+      notAppeared: gr.length - appearedRows.length,
+      assessed,
+      incomplete: incompleteRows.length,
+      passed: passedRows.length,
+      failed: failedRows.length,
+      absent: absentRows.length,
+      expelled: expelledRows.length,
+      absentExpelled: absentRows.length + expelledRows.length,
+      passRate,
+      average: totals.length ? totals.reduce((a, b) => a + b, 0) / totals.length : 0,
+      highest: totals.length ? Math.max(...totals) : 0,
+      lowest: totals.length ? Math.min(...totals) : 0,
+      avgPercent: percents.length ? percents.reduce((a, b) => a + b, 0) / percents.length : undefined,
+      avgPractical: pracValues.length ? pracValues.reduce((a, b) => a + b, 0) / pracValues.length : undefined,
+      top3,
+      failDist,
+      subjects,
+      grades,
+      gradedResults,
+    };
+  });
+
+  const overall = groups.reduce(
+    (a, g) => ({
+      total: a.total + g.total,
+      appeared: a.appeared + g.appeared,
+      assessed: a.assessed + g.assessed,
+      incomplete: a.incomplete + g.incomplete,
+      passed: a.passed + g.passed,
+      failed: a.failed + g.failed,
+      absent: a.absent + g.absent,
+      expelled: a.expelled + g.expelled,
+      absentExpelled: a.absentExpelled + g.absentExpelled,
+      notAppeared: a.notAppeared + g.notAppeared,
+    }),
+    {
+      total: 0, appeared: 0, assessed: 0, incomplete: 0, passed: 0, failed: 0,
+      absent: 0, expelled: 0, absentExpelled: 0, notAppeared: 0,
+    }
+  );
 
   return {
-    groups: present.map((group) => {
-      const gr = rows.filter((r) => r.group === group);
-      const appearedRows = gr.filter((r) => r.anyMarked);
-      const passedRows = appearedRows.filter((r) => r.failCount === 0 && r.absentCount === 0 && r.expelledCount === 0);
-      const failedRows = appearedRows.filter((r) => r.failCount > 0);
-      const aeRows = appearedRows.filter((r) => r.absentCount > 0 || r.expelledCount > 0);
-      const totals = appearedRows.map((r) => r.mainTotal);
-      const passRate = appearedRows.length ? (passedRows.length / appearedRows.length) * 100 : 0;
-      const top3 = appearedRows
-        .filter((r) => r.anyMarked && r.failCount === 0 && r.absentCount === 0 && r.expelledCount === 0)
-        .sort(
-          (a, b) =>
-            b.mainTotal - a.mainTotal ||
-            (a.student.class_roll || a.student.student_id || '').localeCompare(
-              b.student.class_roll || b.student.student_id || '', undefined, { numeric: true }
-            )
-        )
-        .slice(0, 3)
-        .map((r) => ({
-          roll: r.student.class_roll || r.student.student_id || '',
-          name: r.student.full_name || 'Profile not updated',
-          total: r.mainTotal,
-        }));
-      // Fixed 1..6 buckets, always shown even when a count is zero; extends
-      // further (7, 8, ...) only if a group actually fails that many — never "+".
-      const maxFails = Math.max(6, appearedRows.reduce((m, r) => Math.max(m, r.failCount), 0));
-      const failDist = Array.from({ length: maxFails }, (_, i) => ({
-        failedIn: String(i + 1),
-        count: appearedRows.filter((r) => r.failCount === i + 1).length,
-      }));
-      const groupSubjects = (GROUP_SUBJECTS[group] || exam.subjects).filter((s) =>
-        exam.subjects.some((e) => e.toLowerCase() === s.toLowerCase())
-      );
-      const subjects = groupSubjects.map((subj) => {
-        let appeared = 0, passed = 0, failed = 0;
-        for (const r of gr) {
-          const m = markOf(r.student.student_id, subj);
-          if (!m) continue;
-          appeared += 1;
-          if (m.status === 'absent' || m.status === 'expelled') continue;
-          if (getStudentFails(exam, subj, m).length > 0) failed += 1;
-          else passed += 1;
-        }
-        return { subject: subj, appeared, passed, failed };
-      });
-      const pracValues = group === 'Science' ? gr.filter((r) => r.hasPractical).map((r) => r.practical) : [];
-      return {
-        group,
-        total: gr.length,
-        appeared: appearedRows.length,
-        notAppeared: gr.length - appearedRows.length,
-        passed: passedRows.length,
-        failed: failedRows.length,
-        absentExpelled: aeRows.length,
-        passRate,
-        average: totals.length ? totals.reduce((a, b) => a + b, 0) / totals.length : 0,
-        highest: totals.length ? Math.max(...totals) : 0,
-        lowest: totals.length ? Math.min(...totals) : 0,
-        avgPractical: pracValues.length ? pracValues.reduce((a, b) => a + b, 0) / pracValues.length : undefined,
-        top3,
-        failDist,
-        subjects,
-      };
-    }),
+    groups,
+    overall: {
+      ...overall,
+      passRate: overall.assessed ? (overall.passed / overall.assessed) * 100 : 0,
+    },
+    incompleteStudents,
+    passMarksMissing,
+    marksUpdatedAt: data.marks.reduce<string | undefined>(
+      (latest, m) => (!latest || (m.updated_at || '') > latest ? m.updated_at || latest : latest),
+      undefined
+    ),
+    groupScope: scope,
+    subjectCount: exam.subjects.length,
   };
+}
+
+export type ExamAnalysisMode = 'fail-count' | 'fail-subject' | 'lowest';
+
+export interface ExamAnalysisFilters {
+  mode: ExamAnalysisMode;
+  /** fail-count: exactly this many failed subjects (8 means "7 or more"). */
+  failCount: number;
+  /** fail-subject: the subject students failed in. */
+  subject: string;
+  /** lowest: how many students to list (25 / 50 / 100). */
+  limit: number;
+}
+
+export interface ExamAnalysisStudent {
+  roll: string;
+  name: string;
+  group: string;
+  total: number;
+  phone: string;
+  failedSubjects: string[];
+  failCount: number;
+  incomplete: boolean;
+}
+
+/**
+ * Student list for the principal's per-exam download: failed in exactly N
+ * subjects (or 7+), failed in one subject, or the lowest N totals. Totals and
+ * fail counts reuse buildExamResultRows, so practical marks and pass marks
+ * behave exactly like the result sheet and summary. Exported for checks.
+ */
+export function buildExamAnalysisRows(
+  exam: Exam,
+  data: { students: Student[]; marks: ExamMark[]; practical?: ExamPracticalMark[] },
+  filters: ExamAnalysisFilters
+): ExamAnalysisStudent[] {
+  const rollOf = (r: ExamResultRow): string =>
+    (r.student.class_roll || r.student.student_id || '').trim();
+  const failedOf = (r: ExamResultRow): string[] =>
+    exam.subjects.filter(
+      (subj, i) => r.studentMarks[i] && getStudentFails(exam, subj, r.studentMarks[i]).length > 0
+    );
+  const byRoll = (a: { roll: string }, b: { roll: string }): number =>
+    a.roll.localeCompare(b.roll, undefined, { numeric: true });
+  const rows = buildExamResultRows(exam, data).map((r) => ({
+    r,
+    roll: rollOf(r),
+    failedSubjects: failedOf(r),
+  }));
+  const project = (x: { r: ExamResultRow; roll: string; failedSubjects: string[] }): ExamAnalysisStudent => ({
+    roll: x.roll,
+    name: x.r.student.full_name || 'Profile not updated',
+    group: x.r.group,
+    total: x.r.mainTotal,
+    phone: (x.r.student.mobile_number || x.r.student.guardian_phone || '').trim(),
+    failedSubjects: x.failedSubjects,
+    failCount: x.r.failCount,
+    incomplete: !x.r.complete,
+  });
+
+  if (filters.mode === 'lowest') {
+    return rows
+      .filter((x) => x.r.anyMarked)
+      .sort((a, b) => a.r.mainTotal - b.r.mainTotal || byRoll(a, b))
+      .slice(0, Math.max(1, filters.limit))
+      .map(project);
+  }
+  if (filters.mode === 'fail-subject') {
+    const subject = (filters.subject || '').toLowerCase();
+    return rows
+      .filter((x) => x.failedSubjects.some((s) => s.toLowerCase() === subject))
+      .sort(byRoll)
+      .map(project);
+  }
+  // fail-count: exactly N failed subjects, or 7+ when 8 is selected.
+  const wanted = filters.failCount;
+  return rows
+    .filter(
+      (x) =>
+        x.r.anyMarked &&
+        x.r.failCount >= 1 &&
+        (wanted >= 8 ? x.r.failCount >= 8 : x.r.failCount === wanted)
+    )
+    .sort(byRoll)
+    .map(project);
 }
 
 /**
@@ -702,6 +1001,23 @@ export default function PrincipalDashboard() {
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState('');
 
+  // Per-exam download lists (failed in N subjects / one subject / lowest totals)
+  const [analysisExam, setAnalysisExam] = useState<Exam | null>(null);
+  const [analysisFilters, setAnalysisFilters] = useState<ExamAnalysisFilters>({
+    mode: 'fail-count',
+    failCount: 1,
+    subject: '',
+    limit: 25,
+  });
+  const [analysisData, setAnalysisData] = useState<{
+    students: Student[];
+    marks: ExamMark[];
+    practical: ExamPracticalMark[];
+  } | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState('');
+  const [analysisPdfBusy, setAnalysisPdfBusy] = useState(false);
+
   // Edit/view teacher state
   const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
   const [viewingTeacher, setViewingTeacher] = useState<Teacher | null>(null);
@@ -936,6 +1252,106 @@ export default function PrincipalDashboard() {
       { name: summaryExam.name, program: summaryExam.program, session: summaryExam.session },
       summaryData
     );
+  };
+
+  const openAnalysis = async (exam: Exam) => {
+    setAnalysisExam(exam);
+    setAnalysisFilters({
+      mode: 'fail-count',
+      failCount: 1,
+      subject: exam.subjects[0] || '',
+      limit: 25,
+    });
+    setAnalysisData(null);
+    setAnalysisError('');
+    setAnalysisLoading(true);
+    try {
+      const [students, marks, practical] = await Promise.all([
+        fetchStudentsForExamResult(exam.id),
+        fetchExamMarks(exam.id),
+        fetchPracticalMarks(exam.id),
+      ]);
+      setAnalysisData({ students, marks, practical });
+    } catch {
+      setAnalysisError('Failed to load exam marks. Please try again.');
+    } finally {
+      setAnalysisLoading(false);
+    }
+  };
+
+  const updateAnalysisMode = (mode: ExamAnalysisMode) => {
+    setAnalysisFilters((prev) => ({
+      ...prev,
+      mode,
+      subject: prev.subject || analysisExam?.subjects[0] || '',
+    }));
+  };
+
+  const analysisReportTitle = (): string =>
+    analysisFilters.mode === 'lowest'
+      ? `Lowest ${analysisFilters.limit} total marks`
+      : analysisFilters.mode === 'fail-subject'
+        ? `Failed in ${analysisFilters.subject}`
+        : analysisFilters.failCount >= 8
+          ? 'Failed in 7 or more subjects'
+          : `Failed in exactly ${analysisFilters.failCount} subject${analysisFilters.failCount === 1 ? '' : 's'}`;
+
+  const analysisFileStem = (): string => {
+    if (!analysisExam) return 'Exam_Analysis';
+    const filter = analysisFilters;
+    const label =
+      filter.mode === 'lowest'
+        ? `Lowest_${filter.limit}_Marks`
+        : filter.mode === 'fail-subject'
+          ? `Failed_in_${filter.subject}`
+          : filter.failCount >= 8
+            ? 'Failed_7_plus_Subjects'
+            : `Failed_${filter.failCount}_Subjects`;
+    return `${label}_${analysisExam.name}_${analysisExam.program}_${analysisExam.session}`;
+  };
+
+  const analysisExportRows = () =>
+    analysisRows.map((r) => ({
+      roll: r.roll,
+      name: r.name,
+      group: r.group,
+      total: String(r.total),
+      phone: r.phone,
+      failedSubjects: r.failedSubjects.join('; '),
+      failCount: String(r.failCount),
+      note: r.incomplete ? 'Incomplete marks' : '',
+    }));
+
+  const handleDownloadAnalysis = () => {
+    if (!analysisExam || analysisRows.length === 0) return;
+    downloadExamAnalysisCSV(analysisExportRows(), analysisFileStem());
+  };
+
+  const handleDownloadAnalysisPDF = async () => {
+    if (!analysisExam || analysisRows.length === 0 || analysisPdfBusy) return;
+    setAnalysisPdfBusy(true);
+    setAnalysisError('');
+    try {
+      await downloadExamAnalysisPDF(
+        analysisExportRows(),
+        {
+          exam: {
+            name: analysisExam.name,
+            program: analysisExam.program,
+            session: analysisExam.session,
+          },
+          report: analysisReportTitle(),
+          count: analysisRows.length,
+        },
+        analysisFileStem()
+      );
+    } catch (err) {
+      setAnalysisError(
+        err instanceof Error ? err.message : 'Failed to generate the PDF. Please try again.'
+      );
+    } finally {
+      setAnalysisPdfBusy(false);
+    }
   };
 
   const openPractical = async (exam: Exam) => {    setPracticalExam(exam);
@@ -1848,6 +2264,9 @@ export default function PrincipalDashboard() {
 
   const resultRows = viewingExamResult && examResultData
     ? buildExamResultRows(viewingExamResult, examResultData)
+    : [];
+  const analysisRows = analysisExam && analysisData
+    ? buildExamAnalysisRows(analysisExam, analysisData, analysisFilters)
     : [];
 
   // Modify-subjects modal: the exam program's own list, plus any legacy subjects
@@ -3528,6 +3947,13 @@ export default function PrincipalDashboard() {
                           Summary
                         </button>
                         <button
+                          onClick={() => openAnalysis(exam)}
+                          className="inline-flex w-full items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] rounded-xl text-sm font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors"
+                        >
+                          <Download size={15} />
+                          Download
+                        </button>
+                        <button
                           onClick={() => handleToggleExam(exam)}
                           disabled={examTogglingId === exam.id}
                           className={`inline-flex w-full items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] rounded-xl text-sm font-medium transition-colors ${
@@ -4136,26 +4562,81 @@ export default function PrincipalDashboard() {
                       </p>
                     </div>
 
+                    {/* Whole-exam totals */}
+                    <div className="grid grid-cols-2 min-[480px]:grid-cols-5 gap-2.5 mb-3">
+                      {[
+                        { label: 'Students', value: String(summaryData.overall.total), tone: '' },
+                        { label: 'Appeared', value: String(summaryData.overall.appeared), tone: '' },
+                        { label: 'Complete marks', value: String(summaryData.overall.assessed), tone: '' },
+                        { label: 'Incomplete', value: String(summaryData.overall.incomplete), tone: summaryData.overall.incomplete ? 'warn' : '' },
+                        { label: 'Not appeared', value: String(summaryData.overall.notAppeared), tone: '' },
+                        { label: 'Passed', value: String(summaryData.overall.passed), tone: 'ok' },
+                        { label: 'Failed', value: String(summaryData.overall.failed), tone: summaryData.overall.failed ? 'bad' : '' },
+                        { label: 'Absent', value: String(summaryData.overall.absent), tone: summaryData.overall.absent ? 'warn' : '' },
+                        { label: 'Expelled', value: String(summaryData.overall.expelled), tone: summaryData.overall.expelled ? 'bad' : '' },
+                        { label: 'Pass rate', value: summaryData.overall.assessed ? `${summaryData.overall.passRate.toFixed(1)}%` : '—', tone: '' },
+                      ].map((s) => (
+                        <div key={s.label} className="bg-white border border-gray-200 rounded-xl px-3 py-2.5 text-center">
+                          <p className={`text-lg font-bold leading-tight ${s.tone === 'bad' ? 'text-red-700' : s.tone === 'warn' ? 'text-amber-700' : s.tone === 'ok' ? 'text-green-700' : 'text-gray-900'}`}>{s.value}</p>
+                          <p className="text-[11px] text-gray-500">{s.label}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <p className="text-[11px] text-gray-500 mb-4">
+                      {summaryData.subjectCount} subjects
+                      {summaryData.groupScope ? ` · ${summaryData.groupScope} exam only` : ''}
+                      {summaryData.marksUpdatedAt
+                        ? ` · Marks last updated ${new Date(summaryData.marksUpdatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`
+                        : ''}
+                      {' '}· Pass rate is over students with complete marks.
+                    </p>
+
+                    {(summaryData.overall.incomplete > 0 || summaryData.overall.notAppeared > 0 || summaryData.passMarksMissing.length > 0) && (
+                      <div className="bg-amber-50 border border-amber-100 text-amber-800 text-xs rounded-xl px-3 py-2.5 mb-4 space-y-1" role="status">
+                        {summaryData.overall.incomplete > 0 && (
+                          <p><strong>Provisional:</strong> {summaryData.overall.incomplete} student(s) still have subjects without marks. They are counted as incomplete, not passed or failed.</p>
+                        )}
+                        {summaryData.overall.notAppeared > 0 && (
+                          <p>{summaryData.overall.notAppeared} student(s) have no marks at all yet (not appeared).</p>
+                        )}
+                        {summaryData.passMarksMissing.length > 0 && (
+                          <p>No pass marks set for {summaryData.passMarksMissing.join(', ')} — those subjects cannot fail anyone yet.</p>
+                        )}
+                      </div>
+                    )}
+
+                    {summaryData.groups.length === 0 && (
+                      <p className="text-sm text-gray-500 bg-gray-50 rounded-xl px-4 py-6 text-center">
+                        No students or marks recorded for this exam yet.
+                      </p>
+                    )}
+
                     {summaryData.groups.map((g) => (
                       <section key={g.group} className="mb-7 last:mb-0">
                         <h4 className="font-bold text-gray-900 bg-green-50 border border-green-100 rounded-xl px-4 py-2.5 mb-3 text-sm sm:text-base">
-                          {g.group} — {g.appeared}/{g.total} appeared · Pass {g.passRate.toFixed(1)}%
+                          {g.group} — {g.appeared}/{g.total} appeared · {g.assessed} with complete marks · Pass {g.passRate.toFixed(1)}%
                         </h4>
 
                         <div className="grid grid-cols-2 min-[480px]:grid-cols-4 gap-2.5 mb-4">
                           {[
-                            { label: 'Appeared', value: String(g.appeared) },
-                            { label: 'Passed', value: String(g.passed) },
-                            { label: 'Failed', value: String(g.failed) },
-                            { label: 'Absent/Expelled', value: String(g.absentExpelled) },
-                            { label: 'Not appeared', value: String(g.notAppeared) },
-                            { label: 'Average', value: g.appeared ? g.average.toFixed(1) : '—' },
-                            { label: 'Highest', value: g.appeared ? String(g.highest) : '—' },
-                            { label: 'Lowest', value: g.appeared ? String(g.lowest) : '—' },
-                            ...(g.avgPractical != null ? [{ label: 'Avg practical', value: g.avgPractical.toFixed(1) }] : []),
+                            { label: 'Appeared', value: String(g.appeared), tone: '' },
+                            { label: 'Complete marks', value: String(g.assessed), tone: '' },
+                            { label: 'Incomplete', value: String(g.incomplete), tone: g.incomplete ? 'warn' : '' },
+                            { label: 'Passed', value: String(g.passed), tone: 'ok' },
+                            { label: 'Failed', value: String(g.failed), tone: g.failed ? 'bad' : '' },
+                            { label: 'Absent', value: String(g.absent), tone: g.absent ? 'warn' : '' },
+                            { label: 'Expelled', value: String(g.expelled), tone: g.expelled ? 'bad' : '' },
+                            { label: 'Not appeared', value: String(g.notAppeared), tone: '' },
+                            { label: 'Pass rate', value: g.assessed ? `${g.passRate.toFixed(1)}%` : '—', tone: '' },
+                            { label: 'Average', value: g.assessed ? g.average.toFixed(1) : '—', tone: '' },
+                            { label: 'Average %', value: g.avgPercent != null ? `${g.avgPercent.toFixed(1)}%` : '—', tone: '' },
+                            { label: 'Highest', value: g.assessed ? String(g.highest) : '—', tone: '' },
+                            { label: 'Lowest', value: g.assessed ? String(g.lowest) : '—', tone: '' },
+                            ...(g.avgPractical != null ? [{ label: 'Avg practical', value: g.avgPractical.toFixed(1), tone: '' }] : []),
                           ].map((s) => (
                             <div key={s.label} className="bg-gray-50 border border-gray-100 rounded-xl px-3 py-2.5 text-center">
-                              <p className="text-lg font-bold text-gray-900 leading-tight">{s.value}</p>
+                              <p className={`text-lg font-bold leading-tight ${s.tone === 'bad' ? 'text-red-700' : s.tone === 'warn' ? 'text-amber-700' : s.tone === 'ok' ? 'text-green-700' : 'text-gray-900'}`}>{s.value}</p>
                               <p className="text-[11px] text-gray-500">{s.label}</p>
                             </div>
                           ))}
@@ -4210,26 +4691,53 @@ export default function PrincipalDashboard() {
                           </div>
                         </div>
 
+                        {g.gradedResults > 0 && (
+                          <div className="mb-4">
+                            <h5 className="text-sm font-semibold text-gray-700 mb-1">Grade distribution</h5>
+                            <p className="text-[11px] text-gray-500 mb-2">
+                              {g.gradedResults} subject results, by % of subject full marks: A+ ≥80, A 70–79, A− 60–69, B 50–59, C 40–49, D 33–39, F below 33.
+                            </p>
+                            <div className="grid grid-cols-7 gap-1.5">
+                              {g.grades.map((gr) => (
+                                <div key={gr.grade} className="bg-gray-50 border border-gray-100 rounded-lg px-1.5 py-2 text-center">
+                                  <p className={`text-sm font-bold ${gr.grade === 'F' && gr.count > 0 ? 'text-red-700' : 'text-gray-900'}`}>{gr.grade}</p>
+                                  <p className="text-xs text-gray-600">{gr.count}</p>
+                                  <p className="text-[10px] text-gray-400">{gr.share.toFixed(0)}%</p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         <h5 className="text-sm font-semibold text-gray-700 mb-2">Subject-wise performance</h5>
                         <div className="overflow-x-auto overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0">
-                          <table className="w-full min-w-[420px] text-sm text-center border-collapse">
+                          <table className="w-full min-w-[520px] text-sm text-center border-collapse">
                             <thead>
                               <tr className="bg-gray-50 text-xs text-gray-500">
                                 <th className="px-2 py-1.5 border-b border-gray-200 text-left">Subject</th>
-                                <th className="px-2 py-1.5 border-b border-gray-200">Appeared</th>
+                                <th className="px-2 py-1.5 border-b border-gray-200">Entered</th>
                                 <th className="px-2 py-1.5 border-b border-gray-200">Passed</th>
                                 <th className="px-2 py-1.5 border-b border-gray-200">Failed</th>
+                                <th className="px-2 py-1.5 border-b border-gray-200">Abs/Exp</th>
                                 <th className="px-2 py-1.5 border-b border-gray-200">Pass %</th>
+                                <th className="px-2 py-1.5 border-b border-gray-200">Avg mark</th>
                               </tr>
                             </thead>
                             <tbody>
+                              {g.subjects.length === 0 && (
+                                <tr><td colSpan={7} className="px-2 py-3 text-gray-400">No subjects</td></tr>
+                              )}
                               {g.subjects.map((s) => (
                                 <tr key={s.subject} className="border-b border-gray-50">
                                   <td className="px-2 py-2 text-left font-medium text-gray-800">{s.subject}</td>
-                                  <td className="px-2 py-2 text-gray-700">{s.appeared}</td>
+                                  <td className="px-2 py-2 text-gray-700">{s.entered}</td>
                                   <td className="px-2 py-2 text-green-700">{s.passed}</td>
                                   <td className={`px-2 py-2 ${s.failed > 0 ? 'text-red-700' : 'text-gray-400'}`}>{s.failed}</td>
-                                  <td className="px-2 py-2 text-gray-900">{s.appeared ? Math.round((s.passed / s.appeared) * 100) : 0}%</td>
+                                  <td className={`px-2 py-2 ${s.absentExpelled > 0 ? 'text-amber-700' : 'text-gray-400'}`}>{s.absentExpelled}</td>
+                                  <td className="px-2 py-2 text-gray-900">{s.present ? `${Math.round(s.passRate)}%` : '—'}</td>
+                                  <td className="px-2 py-2 text-gray-700">
+                                    {s.avgMark != null ? `${s.avgMark.toFixed(1)}${s.outOf ? ` / ${s.outOf}` : ''}` : '—'}
+                                  </td>
                                 </tr>
                               ))}
                             </tbody>
@@ -4237,8 +4745,230 @@ export default function PrincipalDashboard() {
                         </div>
                       </section>
                     ))}
+
+                    {summaryData.incompleteStudents.length > 0 && (
+                      <div className="border-t border-gray-100 pt-4">
+                        <h5 className="text-sm font-semibold text-gray-700 mb-1">
+                          Incomplete mark entries ({summaryData.incompleteStudents.length})
+                        </h5>
+                        <p className="text-[11px] text-gray-500 mb-2">
+                          Marks are missing for some subjects. These students are not counted as passed or failed until the entry is complete.
+                        </p>
+                        <div className="max-h-56 overflow-y-auto rounded-xl border border-gray-100">
+                          <table className="w-full text-sm text-center border-collapse">
+                            <thead className="sticky top-0 bg-gray-50 text-xs text-gray-500">
+                              <tr>
+                                <th className="px-2 py-1.5 border-b border-gray-200 text-left">Roll</th>
+                                <th className="px-2 py-1.5 border-b border-gray-200 text-left">Name</th>
+                                <th className="px-2 py-1.5 border-b border-gray-200 text-left">Missing subjects</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {summaryData.incompleteStudents.map((s) => (
+                                <tr key={`${s.group}-${s.roll}-${s.name}`} className="border-b border-gray-50">
+                                  <td className="px-2 py-1.5 text-left font-medium text-gray-700">{s.roll}</td>
+                                  <td className="px-2 py-1.5 text-left text-gray-900">{s.name}</td>
+                                  <td className="px-2 py-1.5 text-left text-xs text-gray-600">{s.missing.join(', ')}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+        {/* Download Student List Modal */}
+        {analysisExam && createPortal(
+          <div
+            className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/50 backdrop-blur-sm"
+            onClick={() => setAnalysisExam(null)}
+          >
+            <div
+              className="bg-white rounded-t-2xl sm:rounded-2xl shadow-lift w-full max-w-2xl max-h-[92vh] sm:max-h-[90vh] overflow-y-auto overscroll-contain"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="sticky top-0 bg-white border-b border-gray-100 px-4 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between gap-3 rounded-t-2xl">
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-bold text-gray-900 flex items-center gap-2">
+                    <Download size={20} className="text-emerald-600 flex-shrink-0" />
+                    <span className="truncate">Download Student List</span>
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-0.5 truncate">
+                    {analysisExam.name} | {analysisExam.program} | {analysisExam.session}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setAnalysisExam(null)}
+                  className="p-2.5 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-gray-400 hover:bg-gray-100 transition-colors flex-shrink-0"
+                  aria-label="Close"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-6">
+                {analysisError && (
+                  <div className="bg-red-50 border border-red-100 text-red-600 text-sm p-4 rounded-xl mb-4 flex items-center gap-2" role="alert">
+                    <AlertCircle size={16} /> {analysisError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                  <div>
+                    <label className="label" htmlFor="analysis-mode">Report type</label>
+                    <select
+                      id="analysis-mode"
+                      value={analysisFilters.mode}
+                      onChange={(e) => updateAnalysisMode(e.target.value as ExamAnalysisMode)}
+                      className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                    >
+                      <option value="fail-count">Failed students — by number of subjects</option>
+                      <option value="fail-subject">Failed students — subject specific</option>
+                      <option value="lowest">Lowest total marks</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    {analysisFilters.mode === 'fail-count' && (
+                      <>
+                        <label className="label" htmlFor="analysis-fail-count">Failed in</label>
+                        <select
+                          id="analysis-fail-count"
+                          value={String(analysisFilters.failCount)}
+                          onChange={(e) =>
+                            setAnalysisFilters((prev) => ({ ...prev, failCount: Number(e.target.value) }))
+                          }
+                          className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                        >
+                          {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                            <option key={n} value={n}>
+                              {n === 8 ? '7 or more subjects' : `Exactly ${n} subject${n === 1 ? '' : 's'}`}
+                            </option>
+                          ))}
+                        </select>
+                      </>
+                    )}
+                    {analysisFilters.mode === 'fail-subject' && (
+                      <>
+                        <label className="label" htmlFor="analysis-subject">Subject</label>
+                        <select
+                          id="analysis-subject"
+                          value={analysisFilters.subject || analysisExam.subjects[0] || ''}
+                          onChange={(e) =>
+                            setAnalysisFilters((prev) => ({ ...prev, subject: e.target.value }))
+                          }
+                          className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                        >
+                          {analysisExam.subjects.map((s) => (
+                            <option key={s} value={s}>{s}</option>
+                          ))}
+                        </select>
+                      </>
+                    )}
+                    {analysisFilters.mode === 'lowest' && (
+                      <>
+                        <label className="label" htmlFor="analysis-limit">How many students</label>
+                        <select
+                          id="analysis-limit"
+                          value={String(analysisFilters.limit)}
+                          onChange={(e) =>
+                            setAnalysisFilters((prev) => ({ ...prev, limit: Number(e.target.value) }))
+                          }
+                          className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                        >
+                          {[25, 50, 100].map((n) => (
+                            <option key={n} value={n}>Lowest {n} students</option>
+                          ))}
+                        </select>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <p className="text-xs text-gray-500 mb-3">
+                  {analysisFilters.mode === 'lowest'
+                    ? 'Students with the least total marks, lowest first. Only students who appeared (at least one real mark) are listed.'
+                    : analysisFilters.mode === 'fail-subject'
+                      ? 'Students who failed the selected subject (CQ or MCQ below its pass mark).'
+                      : 'Students who failed in that many subjects. “7 or more” lists a student who failed 7, 8 or more subjects.'}
+                </p>
+
+                {analysisLoading ? (
+                  <div className="text-sm text-gray-500 bg-gray-50 rounded-xl px-4 py-10 text-center">
+                    Loading exam marks…
+                  </div>
+                ) : analysisRows.length === 0 ? (
+                  <div className="text-sm text-gray-500 bg-gray-50 rounded-xl px-4 py-10 text-center">
+                    No students match this report. Try another option.
+                    {analysisExam.subjects.length === 0 && ' This exam has no subjects yet.'}
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-xs font-medium text-gray-600 mb-1.5">
+                      {analysisRows.length} student{analysisRows.length === 1 ? '' : 's'} found
+                    </p>
+                    <div className="max-h-72 overflow-y-auto overscroll-contain rounded-xl border border-gray-100">
+                      <table className="w-full text-sm text-center border-collapse">
+                        <thead className="sticky top-0 bg-gray-50 text-xs text-gray-500">
+                          <tr>
+                            <th className="px-2 py-1.5 border-b border-gray-200">Roll</th>
+                            <th className="px-2 py-1.5 border-b border-gray-200 text-left">Name</th>
+                            <th className="px-2 py-1.5 border-b border-gray-200">Group</th>
+                            <th className="px-2 py-1.5 border-b border-gray-200">Total</th>
+                            <th className="px-2 py-1.5 border-b border-gray-200">Phone</th>
+                            <th className="px-2 py-1.5 border-b border-gray-200 text-left">Failed subjects</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {analysisRows.map((r) => (
+                            <tr key={`${r.group}-${r.roll}-${r.name}`} className="border-b border-gray-50 last:border-0">
+                              <td className="px-2 py-2 font-medium text-gray-700">{r.roll}</td>
+                              <td className="px-2 py-2 text-left font-medium text-gray-900 max-w-[160px] truncate" title={r.name}>{r.name}</td>
+                              <td className="px-2 py-2 text-gray-600">{r.group}</td>
+                              <td className="px-2 py-2 font-semibold text-gray-900">{r.total}</td>
+                              <td className="px-2 py-2 text-gray-700 whitespace-nowrap">{r.phone || '—'}</td>
+                              <td className="px-2 py-2 text-left text-xs text-gray-600 break-words">
+                                {r.failedSubjects.length > 0 ? r.failedSubjects.join(', ') : '—'}
+                                {r.incomplete && (
+                                  <span className="block text-[11px] text-amber-700">incomplete marks</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+
+                <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    onClick={handleDownloadAnalysis}
+                    disabled={analysisLoading || analysisRows.length === 0}
+                    className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Download size={18} />
+                    Download CSV ({analysisRows.length})
+                  </button>
+                  <button
+                    onClick={handleDownloadAnalysisPDF}
+                    disabled={analysisLoading || analysisPdfBusy || analysisRows.length === 0}
+                    className="btn-secondary w-full disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <FileText size={18} />
+                    {analysisPdfBusy ? 'Preparing PDF…' : `Download PDF (${analysisRows.length})`}
+                  </button>
+                </div>
+                <p className="text-xs text-gray-400 mt-2 text-center">
+                  CSV opens in Excel or Google Sheets. PDF is a print-ready A4 sheet with the college masthead.
+                </p>
               </div>
             </div>
           </div>,
