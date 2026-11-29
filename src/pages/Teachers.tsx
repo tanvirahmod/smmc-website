@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { User, Mail, Search, GraduationCap, Award, X } from 'lucide-react';
+import { User, Phone, Search, GraduationCap, Award, X } from 'lucide-react';
 import { fetchTeachers, Teacher } from '@/lib/apiClient';
 import PageHeader from '@/components/PageHeader';
 import { useSEO } from '@/lib/useSEO';
@@ -33,8 +33,7 @@ export default function Teachers() {
       (t) =>
         (t.full_name || '').toLowerCase().includes(search.toLowerCase()) ||
         (t.designation || '').toLowerCase().includes(search.toLowerCase()) ||
-        (t.subject || '').toLowerCase().includes(search.toLowerCase()) ||
-        (t.teacher_id || '').toLowerCase().includes(search.toLowerCase())
+        (t.subject || '').toLowerCase().includes(search.toLowerCase())
     );
 
   const principalCount = teachers.filter((t) => t.is_principal).length;
@@ -74,7 +73,7 @@ export default function Teachers() {
               <Search size={20} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 type="text"
-                placeholder="Search by name, designation, subject, or ID..."
+                placeholder="Search by name, designation, or subject..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="w-full pl-12 pr-4 py-3.5 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent"
@@ -197,20 +196,17 @@ export default function Teachers() {
                     {teacher.subject && (
                       <p className="text-sm text-gray-500 mt-0.5">{teacher.subject}</p>
                     )}
-                    <div className="mt-4 space-y-2 text-sm text-gray-500">
-                      {teacher.teacher_id && (
-                        <div className="flex items-center justify-center gap-1.5">
-                          <User size={14} className="text-gray-400" />
-                          <span>ID: {teacher.teacher_id}</span>
-                        </div>
-                      )}
-                      {teacher.email && (
-                        <div className="flex items-center justify-center gap-1.5">
-                          <Mail size={14} className="text-gray-400" />
-                          <span>{teacher.email}</span>
-                        </div>
-                      )}
-                    </div>
+                    {teacher.mobile_number && (
+                      <div className="mt-4 flex items-center justify-center gap-1.5 text-sm text-gray-500">
+                        <Phone size={14} className="text-gray-400" />
+                        <a
+                          href={`tel:${teacher.mobile_number}`}
+                          className="hover:text-green-700 transition-colors"
+                        >
+                          {teacher.mobile_number}
+                        </a>
+                      </div>
+                    )}
                   </div>
                 </article>
               ))}

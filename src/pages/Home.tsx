@@ -130,7 +130,7 @@ export default function Home() {
               </p>
               <div className="flex flex-col sm:flex-row gap-4">
                 <button
-                  onClick={() => navigate('/login')}
+                  onClick={() => navigate('/admission')}
                   className="group bg-white text-green-800 px-8 py-4 rounded-xl font-semibold text-base hover:bg-green-50 transition-all duration-200 shadow-lift flex items-center justify-center gap-3"
                 >
                   <span>Apply for Admission</span>
@@ -377,7 +377,7 @@ export default function Home() {
                     </span>
                     <span className="font-semibold break-all">sufiamotinmohilacollege@gmail.com</span>
                   </a>
-                  <button onClick={() => navigate('/login')} className="btn-primary w-full">
+                  <button onClick={() => navigate('/admission')} className="btn-primary w-full">
                     <GraduationCap size={18} />
                     Apply for Admission
                   </button>
@@ -398,7 +398,7 @@ export default function Home() {
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center">
             <button
-              onClick={() => navigate('/login')}
+              onClick={() => navigate('/admission')}
               className="bg-white text-green-900 px-8 py-4 rounded-xl font-semibold text-base hover:bg-green-50 transition-all duration-200 shadow-lift flex items-center justify-center gap-3"
             >
               Apply Now

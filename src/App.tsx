@@ -7,6 +7,7 @@ import Footer from '@/components/Footer';
 import ScrollToTop from '@/components/ScrollToTop';
 import Home from '@/pages/Home';
 import Notices from '@/pages/Notices';
+import Admission from '@/pages/Admission';
 import Teachers from '@/pages/Teachers';
 import DepartmentPage from '@/pages/DepartmentPage';
 import Login from '@/pages/Login';
@@ -40,6 +41,7 @@ function AppContent() {
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/notices" element={<Notices />} />
+          <Route path="/admission" element={<Admission />} />
           <Route path="/teachers" element={<Teachers />} />
           <Route path="/departments/:slug" element={<DepartmentPage />} />          <Route path="/login" element={<Login />} />
           <Route path="/teacher-profile" element={<TeacherProfile />} />
