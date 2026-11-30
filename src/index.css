@@ -338,3 +338,82 @@
     background: radial-gradient(closest-side, rgba(221, 148, 64, 0.16), transparent);
   }
 }
+
+/*
+ * Printable HSC marksheet (/hsc-result).
+ * "Print / Save as PDF" prints only the marksheet cards — the form, navigation,
+ * buttons and footer stay on screen. Bengali prints correctly because this is
+ * the browser's own text layout, not a PDF generated from unshaped strings.
+ */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+  }
+
+  /*
+   * Everything outside the marksheet is removed from the layout, not just
+   * hidden: elements that still occupy space are what produced the extra
+   * blank pages after the result.
+   */
+  #root > div > a[href='#main-content'],
+  #root > div > header,
+  #root > div > footer,
+  #root > div > div:not(main) {
+    display: none !important;
+  }
+
+  .hsc-hero,
+  .hsc-result-body > *:not(.hsc-result-results),
+  .no-print {
+    display: none !important;
+  }
+
+  #root > div,
+  .hsc-result-page {
+    min-height: 0 !important;
+  }
+
+  .hsc-result-body {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .hsc-result-results {
+    margin: 0 !important;
+  }
+
+  .hsc-print-area {
+    margin: 0 !important;
+  }
+
+  .hsc-print-area article {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    box-shadow: none !important;
+    border: 1px solid #d1d5db !important;
+    border-radius: 8px !important;
+    overflow: hidden;
+  }
+
+  .hsc-print-area article + article {
+    margin-top: 8mm;
+  }
+
+  /* Exam name in the masthead prints 5px smaller than on screen (24px → 19px). */
+  .hsc-print-area .hsc-exam-title {
+    font-size: 19px !important;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

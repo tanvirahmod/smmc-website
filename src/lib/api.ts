@@ -753,6 +753,9 @@ export interface Exam {
   session: string;
   subjects: string[];
   is_active: boolean;
+  /** When true, this result is readable on the public /hsc-result page. */
+  is_published?: boolean;
+  published_at?: string | null;
   created_by: string | null;
   marks_count?: number;
   pass_marks?: ExamPassMarks;

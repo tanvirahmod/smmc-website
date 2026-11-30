@@ -508,6 +508,10 @@ export async function toggleExamActive(principalId: string, principalPassword: s
   return request<Exam>(`/exams/${examId}/toggle`, { method: 'PUT', body: JSON.stringify({ principalId, principalPassword, is_active: isActive }) });
 }
 
+export async function toggleExamPublish(principalId: string, principalPassword: string, examId: string, publish: boolean): Promise<Exam> {
+  return request<Exam>(`/exams/${examId}/publish`, { method: 'PUT', body: JSON.stringify({ principalId, principalPassword, is_published: publish }) });
+}
+
 export async function updateExamSubjects(principalId: string, principalPassword: string, examId: string, subjects: string[]): Promise<Exam> {
   return request<Exam>(`/exams/${examId}/subjects`, { method: 'PUT', body: JSON.stringify({ principalId, principalPassword, subjects }) });
 }
@@ -548,6 +552,64 @@ export async function fetchStudentsForExam(examId: string, subject: string): Pro
 export async function fetchStudentsForExamResult(examId: string): Promise<Student[]> {
   const data = await request<{ students: Student[]; marks: ExamMark[] }>(`/exams/${examId}/result`);
   return data.students;
+}
+
+/** One published exam's marks for the signed-out /hsc-result lookup. */
+export interface PublicResultExam {
+  exam: Pick<Exam, 'name' | 'program' | 'session' | 'subjects' | 'pass_marks'> & {
+    id: string;
+    published_at: string | null;
+  };
+  marks: ExamMark[];
+  practical: number | null;
+}
+
+export interface PublicResultPayload {
+  student: Pick<
+    Student,
+    | 'class_roll'
+    | 'full_name'
+    | 'hsc_group'
+    | 'session'
+    | 'program'
+    | 'fourth_subject'
+    | 'hsc_subjects'
+    | 'subjects'
+    | 'department'
+    | 'student_id'
+  >;
+  exams: PublicResultExam[];
+}
+
+export interface PublicExamOption {
+  id: string;
+  name: string;
+  session: string;
+  program: string;
+}
+
+export interface PublicResultOptions {
+  /** Every HSC session known to the college, newest first. */
+  sessions: string[];
+  /** Published HSC exams, newest publication first. */
+  exams: PublicExamOption[];
+}
+
+/** Sessions and published exam names for the signed-out /hsc-result form. */
+export async function fetchPublicResultOptions(): Promise<PublicResultOptions> {
+  return request<PublicResultOptions>('/exams/public/options');
+}
+
+/** Published HSC result for one student; no sign-in, only their own marks. */
+export async function fetchPublicHSCResult(
+  session: string,
+  roll: string,
+  group: string,
+  examId?: string
+): Promise<PublicResultPayload> {
+  const params = new URLSearchParams({ session, roll, group });
+  if (examId) params.set('exam_id', examId);
+  return request<PublicResultPayload>(`/exams/public/result?${params.toString()}`);
 }
 
 // Re-export types and helpers from the original api.ts

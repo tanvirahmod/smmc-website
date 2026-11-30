@@ -50,6 +50,143 @@ router.get('/active', async (req, res) => {
   }
 });
 
+const HSC_RESULT_GROUPS = ['Science', 'Business Studies', 'Humanities'];
+
+/** Only the fields a public marksheet needs — never the password or personal file. */
+function publicResultStudent(s) {
+  return {
+    student_id: 'self',
+    class_roll: s.class_roll || '',
+    full_name: s.full_name || '',
+    hsc_group: s.hsc_group || '',
+    session: s.session || '',
+    program: s.program || '',
+    fourth_subject: s.fourth_subject || '',
+    hsc_subjects: s.hsc_subjects || '[]',
+    subjects: s.subjects || '[]',
+    department: s.department || '',
+  };
+}
+
+// GET /api/exams/public/options - sessions and published exam names for the
+// signed-out /hsc-result form. Public; names only, no marks.
+router.get('/public/options', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const [sessionRows, examRows] = await Promise.all([
+      sql`SELECT DISTINCT session FROM students WHERE program = 'HSC'`,
+      sql`
+        SELECT id, name, session, program FROM exams
+        WHERE is_published = true AND program = 'HSC'
+        ORDER BY published_at DESC NULLS LAST, created_at DESC
+      `,
+    ]);
+
+    const sessions = Array.from(
+      new Set(
+        [...sessionRows.map((r) => r.session), ...examRows.map((r) => r.session)]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean)
+      )
+    ).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+
+    res.json({
+      sessions,
+      exams: examRows.map((e) => ({ id: e.id, name: e.name, session: e.session, program: e.program })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/exams/public/result?session=&roll=&group=&exam_id= - published HSC result for one student.
+// Public on purpose (the /hsc-result page), so it answers only with the
+// caller's own marks and must be declared before the staff-only /:id/result.
+router.get('/public/result', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const session = String(req.query.session || '').trim();
+    const roll = String(req.query.roll || '').trim();
+    const group = String(req.query.group || '').trim();
+    const examId = String(req.query.exam_id || '').trim();
+
+    if (!session || !roll || !HSC_RESULT_GROUPS.includes(group)) {
+      return res.status(400).json({ error: 'Session, roll and group are required.' });
+    }
+
+    const studentRows = await sql`
+      SELECT * FROM students
+      WHERE program = 'HSC' AND session = ${session} AND trim(class_roll) = ${roll}
+      LIMIT 1
+    `;
+    const student = studentRows[0];
+    if (!student) {
+      return res.status(404).json({ error: 'No HSC student was found for that session and roll.' });
+    }
+
+    const savedGroup = String(student.hsc_group || '').trim();
+    if (savedGroup && savedGroup.toLowerCase() !== group.toLowerCase()) {
+      return res.status(404).json({ error: 'That roll does not belong to the selected group.' });
+    }
+
+    let examRows = await sql`
+      SELECT id, name, program, session, subjects, pass_marks, published_at
+      FROM exams
+      WHERE is_published = true AND program = 'HSC' AND session = ${session}
+      ORDER BY published_at DESC NULLS LAST, created_at DESC
+    `;
+
+    if (examId) {
+      examRows = examRows.filter((e) => e.id === examId);
+      if (examRows.length === 0) {
+        return res.status(404).json({ error: 'That exam result is not published for this session.' });
+      }
+    }
+
+    if (examRows.length === 0) {
+      return res.json({ student: publicResultStudent(student), exams: [] });
+    }
+
+    const examIds = examRows.map((e) => e.id);
+    const [marks, practical] = await Promise.all([
+      sql`
+        SELECT * FROM exam_marks
+        WHERE student_id = ${student.student_id} AND exam_id = ANY(${examIds}::uuid[])
+      `,
+      sql`
+        SELECT * FROM exam_practical_marks
+        WHERE student_id = ${student.student_id} AND exam_id = ANY(${examIds}::uuid[])
+      `,
+    ]);
+
+    res.json({
+      student: publicResultStudent(student),
+      exams: examRows.map((exam) => {
+        const practicalRow = practical.find((p) => p.exam_id === exam.id);
+        return {
+          exam: {
+            id: exam.id,
+            name: exam.name,
+            program: exam.program,
+            session: exam.session,
+            subjects: exam.subjects || [],
+            pass_marks: exam.pass_marks || {},
+            published_at: exam.published_at,
+          },
+          // The row's own student_id is replaced so the browser never receives
+          // an internal identifier it could feed back to the staff API.
+          marks: marks
+            .filter((m) => m.exam_id === exam.id)
+            .map((m) => ({ ...m, student_id: 'self', cq: Number(m.cq), mcq: Number(m.mcq) })),
+          practical: practicalRow ? Number(practicalRow.marks) : null,
+        };
+      }),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /api/exams - create exam (principal only)
 router.post('/', async (req, res) => {
   try {
@@ -178,6 +315,28 @@ router.put('/:id/pass-marks', async (req, res) => {
       UPDATE exams SET pass_marks = ${clean}, updated_at = ${new Date().toISOString()}
       WHERE id = ${req.params.id} RETURNING *
     `;
+    res.json(rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PUT /api/exams/:id/publish - publish or withdraw the public result (principal only)
+router.put('/:id/publish', async (req, res) => {
+  try {
+    const principal = await requirePrincipal(req, sql);
+    if (!principal) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const isPublished = req.body.is_published === true;
+    const now = new Date().toISOString();
+    const rows = await sql`
+      UPDATE exams
+      SET is_published = ${isPublished}, published_at = ${isPublished ? now : null}, updated_at = ${now}
+      WHERE id = ${req.params.id} RETURNING *
+    `;
+    if (!rows[0]) return res.status(404).json({ error: 'Exam not found' });
     res.json(rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });

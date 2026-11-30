@@ -63,7 +63,7 @@ export default function Home() {
     { icon: Megaphone, title: 'Notice Board', desc: 'Routines, results & announcements', to: '/notices' },
     { icon: Building2, title: 'Departments', desc: 'Honours & Degree programs', to: '/departments/honours-english' },
     { icon: Users, title: 'Our Teachers', desc: 'Faculty directory', to: '/teachers' },
-    { icon: ClipboardList, title: 'Student Portal', desc: 'Profile, results & records', to: '/login' },
+    { icon: GraduationCap, title: 'HSC Result', desc: 'Result by session, roll & group', to: '/hsc-result' },
   ];
 
   return (

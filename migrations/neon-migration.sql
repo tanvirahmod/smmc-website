@@ -140,6 +140,8 @@ CREATE TABLE IF NOT EXISTS exams (
   session text NOT NULL,
   subjects text[] NOT NULL DEFAULT '{}',
   is_active boolean NOT NULL DEFAULT false,
+  is_published boolean NOT NULL DEFAULT false,
+  published_at timestamptz,
   created_by text,
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()

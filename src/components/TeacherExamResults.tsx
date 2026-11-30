@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   GraduationCap, Users, Calendar, BookOpen, ClipboardList,
   ChevronRight, ArrowLeft, ArrowRight, ListOrdered, AlertCircle,
-  Check, RotateCcw,
+  Check, RotateCcw, Clock, UserX, CheckCircle2, XCircle, TrendingUp, Trophy,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import {
   fetchActiveExams, fetchStudentsForExam, fetchExamMarks, saveExamMark, deleteExamMark,
-  getStudentFails, isTotalOnlySubject, Exam, ExamMark, ExamMarkStatus, Student,
+  getStudentFails, getSubjectPassMarks, isTotalOnlySubject, Exam, ExamMark, ExamMarkStatus, Student,
 } from '@/lib/apiClient';
 import { effectiveFourthSubjectFor } from '@/lib/subjects';
 
@@ -31,6 +31,125 @@ function isMarkEntered(mark: ExamMark | undefined): boolean {
 // Matches the server-side cap in api.ts. The schema has no per-subject maximum,
 // so this generous bound just stops obvious typos.
 const MAX_COMPONENT_MARKS = 200;
+
+/** Rounded, but keeps a decimal mark (e.g. 42.5) when the teachers entered one. */
+function fmtMark(n: number): string {
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100);
+}
+
+interface ExamMarksSummary {
+  total: number;
+  entered: number;
+  pending: number;
+  absent: number;
+  expelled: number;
+  present: number;
+  passed: number;
+  failed: number;
+  hasFailRule: boolean;
+  average: number | null;
+  highest: { total: number; roll: string; name: string } | null;
+  lowest: number | null;
+}
+
+/**
+ * The numbers behind a teacher's exam summary: how much of the class is done,
+ * who is absent/expelled, and (when pass marks exist) how the entered marks
+ * stand. Only saved rows of this subject are counted.
+ */
+function summarizeMarks(
+  exam: Exam | null,
+  subject: string,
+  students: Student[],
+  marksMap: Record<string, ExamMark>
+): ExamMarksSummary {
+  const pm = getSubjectPassMarks(exam, subject);
+  const hasFailRule =
+    !!pm &&
+    ((pm.cqPass != null && pm.cqPass > 0) ||
+      (pm.totalOnly !== true && pm.mcqPass != null && pm.mcqPass > 0));
+
+  let entered = 0;
+  let absent = 0;
+  let expelled = 0;
+  let present = 0;
+  let passed = 0;
+  let failed = 0;
+  let sum = 0;
+  let lowest: number | null = null;
+  let highest: { total: number; roll: string; name: string } | null = null;
+
+  for (const s of students) {
+    const mark = marksMap[s.student_id];
+    if (!mark) continue;
+    entered += 1;
+    if (mark.status === 'absent') {
+      absent += 1;
+      continue;
+    }
+    if (mark.status === 'expelled') {
+      expelled += 1;
+      continue;
+    }
+    present += 1;
+    const total = Number(mark.cq) + Number(mark.mcq);
+    sum += total;
+    if (!highest || total > highest.total) {
+      highest = { total, roll: rollOf(s), name: s.full_name || '' };
+    }
+    if (lowest === null || total < lowest) lowest = total;
+    if (hasFailRule) {
+      if (getStudentFails(exam, subject, mark).length > 0) failed += 1;
+      else passed += 1;
+    }
+  }
+
+  return {
+    total: students.length,
+    entered,
+    pending: Math.max(0, students.length - entered),
+    absent,
+    expelled,
+    present,
+    passed,
+    failed,
+    hasFailRule,
+    average: present > 0 ? sum / present : null,
+    highest,
+    lowest,
+  };
+}
+
+function SummaryTile({
+  icon,
+  label,
+  value,
+  hint,
+  tone = 'default',
+}: {
+  icon: ReactNode;
+  label: string;
+  value: string | number;
+  hint?: string;
+  tone?: 'default' | 'good' | 'warn' | 'bad';
+}) {
+  const tones: Record<string, string> = {
+    default: 'text-gray-900',
+    good: 'text-green-700',
+    warn: 'text-amber-700',
+    bad: 'text-red-700',
+  };
+  return (
+    <div className="rounded-xl border border-gray-100 bg-gray-50/70 p-3 sm:p-4">
+      <div className="flex items-center gap-1.5 text-xs font-medium text-gray-500">
+        <span className="text-gray-400">{icon}</span>
+        <span className="truncate">{label}</span>
+      </div>
+      <p className={`mt-1 text-xl sm:text-2xl font-bold leading-tight ${tones[tone]}`}>{value}</p>
+      {hint && <p className="mt-0.5 text-xs text-gray-500 truncate">{hint}</p>}
+    </div>
+  );
+}
 
 const programColors: Record<string, string> = {
   HSC: 'bg-blue-100 text-blue-700',
@@ -395,6 +514,99 @@ export default function TeacherExamResults() {
                     </span>
                   ))}
                 </div>
+
+                {(() => {
+                  const summary = summarizeMarks(selectedExam, subject, examStudents, marksMap);
+                  const pct = summary.total ? Math.round((summary.entered / summary.total) * 100) : 0;
+                  const pm = getSubjectPassMarks(selectedExam, subject);
+                  return (
+                    <>
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+                        <SummaryTile
+                          icon={<Users size={14} />}
+                          label="Students"
+                          value={summary.total}
+                          hint={`on the ${subject} list`}
+                        />
+                        <SummaryTile
+                          icon={<ClipboardList size={14} />}
+                          label="Marks entered"
+                          value={`${summary.entered}/${summary.total}`}
+                          hint={`${pct}% of the list done`}
+                        />
+                        <SummaryTile
+                          icon={<Clock size={14} />}
+                          label="Pending"
+                          value={summary.pending}
+                          hint={summary.pending === 0 ? 'nothing left to enter' : 'not entered yet'}
+                          tone={summary.pending === 0 ? 'good' : 'default'}
+                        />
+                        <SummaryTile
+                          icon={<UserX size={14} />}
+                          label="Absent / expelled"
+                          value={summary.absent + summary.expelled}
+                          hint={`A ${summary.absent} · E ${summary.expelled}`}
+                          tone={summary.absent + summary.expelled > 0 ? 'warn' : 'default'}
+                        />
+                        <SummaryTile
+                          icon={<CheckCircle2 size={14} />}
+                          label="Passed"
+                          value={summary.hasFailRule ? summary.passed : '—'}
+                          hint={
+                            summary.hasFailRule
+                              ? `of ${summary.present} present`
+                              : 'no pass marks set for this exam'
+                          }
+                          tone={summary.hasFailRule ? 'good' : 'default'}
+                        />
+                        <SummaryTile
+                          icon={<XCircle size={14} />}
+                          label="Failed"
+                          value={summary.hasFailRule ? summary.failed : '—'}
+                          hint={
+                            summary.hasFailRule
+                              ? 'one or more components below pass'
+                              : 'no pass marks set for this exam'
+                          }
+                          tone={summary.failed > 0 ? 'bad' : 'default'}
+                        />
+                        <SummaryTile
+                          icon={<TrendingUp size={14} />}
+                          label="Class average"
+                          value={
+                            summary.average === null
+                              ? '—'
+                              : fmtMark(Math.round(summary.average * 10) / 10)
+                          }
+                          hint={
+                            summary.lowest === null
+                              ? 'no present marks yet'
+                              : `lowest ${fmtMark(summary.lowest)}`
+                          }
+                        />
+                        <SummaryTile
+                          icon={<Trophy size={14} />}
+                          label="Highest"
+                          value={summary.highest ? fmtMark(summary.highest.total) : '—'}
+                          hint={
+                            summary.highest
+                              ? `Roll ${summary.highest.roll}${summary.highest.name ? ` · ${summary.highest.name}` : ''}`
+                              : 'no present marks yet'
+                          }
+                        />
+                      </div>
+
+                      {pm && (
+                        <p className="mb-4 text-xs text-gray-500">
+                          <span className="font-medium text-gray-600">Marks scheme:</span>{' '}
+                          {pm.totalOnly
+                            ? `Total out of ${pm.outOfCq}${pm.cqPass ? ` · pass ${pm.cqPass}` : ''}`
+                            : `CQ ${pm.outOfCq}${pm.cqPass ? ` (pass ${pm.cqPass})` : ''} · MCQ ${pm.outOfMcq}${pm.mcqPass ? ` (pass ${pm.mcqPass})` : ''}`}
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
 
                 <div className="flex items-center justify-between text-sm text-gray-500 mb-2">
                   <span>

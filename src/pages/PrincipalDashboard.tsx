@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
 import { useNavigate, Navigate } from 'react-router-dom';
-import { UserPlus, FileText, Trash2, Check, AlertCircle, GraduationCap, Users, Search, Upload, FileSpreadsheet, PenSquare, Award, Bell, Eye, X, KeyRound, ClipboardList, Power, Calendar, BookOpen, ListPlus, LayoutDashboard, Zap, ShieldCheck, Printer, Download, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, FlaskConical, BarChart3, Building2, GripVertical, UserRound } from 'lucide-react';
+import { UserPlus, FileText, Trash2, Check, AlertCircle, GraduationCap, Users, Search, Upload, FileSpreadsheet, PenSquare, Award, Bell, Eye, X, KeyRound, ClipboardList, Power, Calendar, BookOpen, ListPlus, LayoutDashboard, Zap, ShieldCheck, Printer, Download, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, FlaskConical, BarChart3, Building2, GripVertical, UserRound, Globe } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import DashboardShell, { type DashboardNavGroup } from '@/components/DashboardShell';
 import IncourseManager from '@/components/IncourseManager';
@@ -10,7 +10,7 @@ import {
   createTeacher, createStudent, createNotice, deleteNotice, fetchNotices,
   fetchTeachers, deleteTeacher, fetchStudents, deleteStudent, bulkCreateStudents, bulkDeleteStudents, bulkCreateTeachers,
   toggleTeacherNoticeAccess, updateTeacher,
-  createExam, fetchExams, toggleExamActive, deleteExam, updateExamSubjects,
+  createExam, fetchExams, toggleExamActive, toggleExamPublish, deleteExam, updateExamSubjects,
   updateExamPassMarks, getStudentFails, getSubjectPassMarks, isTotalOnlySubject,
   fetchExamMarks, fetchStudentsForExamResult,
   fetchPracticalMarks, savePracticalMarks, MAX_PRACTICAL_MARKS,
@@ -216,8 +216,12 @@ export function subjectFullMarks(
 
 /** Exported for reuse and measurement checks. */
 export function buildExamResultRows(
-  exam: Exam,
-  data: { students: Student[]; marks: ExamMark[]; practical?: ExamPracticalMark[] }
+  exam: Pick<Exam, 'subjects' | 'pass_marks'>,
+  data: {
+    students: Student[];
+    marks: ExamMark[];
+    practical?: { student_id: string; marks: number }[];
+  }
 ): ExamResultRow[] {
   const practicalMap = new Map<string, number>();
   for (const p of data.practical || []) practicalMap.set(p.student_id, Number(p.marks) || 0);
@@ -422,7 +426,7 @@ export function moveIdInList(ids: string[], draggedId: string, toIndex: number):
 }
 
 /** Standard HSC-style letter bands, read as a percentage of subject full marks. */
-const SUMMARY_GRADE_BANDS: { label: string; min: number }[] = [
+export const SUMMARY_GRADE_BANDS: { label: string; min: number }[] = [
   { label: 'A+', min: 80 },
   { label: 'A', min: 70 },
   { label: 'A-', min: 60 },
@@ -903,6 +907,7 @@ export default function PrincipalDashboard() {
   const [examError, setExamError] = useState('');
   const [examSaving, setExamSaving] = useState(false);
   const [examTogglingId, setExamTogglingId] = useState<string | null>(null);
+  const [examPublishingId, setExamPublishingId] = useState<string | null>(null);
   const [examPassMarks, setExamPassMarks] = useState<ExamPassMarks>({});
   // Which exam card shows its full subject list (first 6 + expander otherwise).
   const [expandedExamId, setExpandedExamId] = useState<string | null>(null);
@@ -1164,6 +1169,30 @@ export default function PrincipalDashboard() {
       alert(err instanceof Error ? err.message : 'Failed to update exam');
     } finally {
       setExamTogglingId(null);
+    }
+  };
+
+  const handleTogglePublish = async (exam: Exam) => {
+    const next = !exam.is_published;
+    if (
+      next &&
+      !confirm(
+        `Publish the result of "${exam.name}"?\n\nAnyone with its session, roll and group can then view it on the public /hsc-result page. You can unpublish it at any time.`
+      )
+    ) {
+      return;
+    }
+    if (!next && !confirm(`Unpublish the result of "${exam.name}"? The public /hsc-result page will stop showing it.`)) {
+      return;
+    }
+    setExamPublishingId(exam.id);
+    try {
+      await toggleExamPublish(teacher.teacher_id, password, exam.id, next);
+      loadExams();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to publish exam');
+    } finally {
+      setExamPublishingId(null);
     }
   };
 
@@ -3872,6 +3901,12 @@ export default function PrincipalDashboard() {
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 flex-shrink-0">
+                          {exam.is_published && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800" title="Visible on the public /hsc-result page">
+                              <Globe size={11} />
+                              Published
+                            </span>
+                          )}
                           <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${
                             exam.is_active ? 'bg-green-50 text-green-700' : 'bg-gray-200 text-gray-600'
                           }`}>
@@ -3952,6 +3987,23 @@ export default function PrincipalDashboard() {
                         >
                           <Download size={15} />
                           Download
+                        </button>
+                        <button
+                          onClick={() => handleTogglePublish(exam)}
+                          disabled={examPublishingId === exam.id}
+                          className={`inline-flex w-full items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] rounded-xl text-sm font-medium transition-colors ${
+                            exam.is_published
+                              ? 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                              : 'bg-green-600 text-white hover:bg-green-700'
+                          }`}
+                          title={exam.is_published ? 'Hide this result from the public page' : 'Show this result on the public /hsc-result page'}
+                        >
+                          <Globe size={15} />
+                          {examPublishingId === exam.id
+                            ? 'Updating...'
+                            : exam.is_published
+                              ? 'Unpublish'
+                              : 'Publish'}
                         </button>
                         <button
                           onClick={() => handleToggleExam(exam)}
