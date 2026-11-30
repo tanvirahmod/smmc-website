@@ -193,53 +193,60 @@ function MarksheetCard({
           <p className="text-sm text-gray-500 text-center py-4">No subject marks are published for this result.</p>
         ) : (
           <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
-            <table className="w-full min-w-[440px] text-sm">
+            <table className="w-full table-fixed text-[13px] sm:text-sm">
+              <colgroup>
+                <col className="w-auto" />
+                <col className="w-12 sm:w-20" />
+                <col className="w-12 sm:w-20" />
+                <col className="w-14 sm:w-20" />
+                <col className="w-16 sm:w-24" />
+              </colgroup>
               <thead>
-                <tr className="text-[11px] uppercase tracking-wide text-gray-500 border-b border-gray-200">
-                  <th className="text-left font-semibold py-2.5 pr-3">Subject</th>
-                  <th className="text-center font-semibold py-2.5 px-2">CQ</th>
-                  <th className="text-center font-semibold py-2.5 px-2">MCQ</th>
-                  <th className="text-center font-semibold py-2.5 px-2">Total</th>
-                  <th className="text-center font-semibold py-2.5 pl-2">Grade</th>
+                <tr className="text-[10px] sm:text-[11px] uppercase tracking-wide text-gray-500 border-b border-gray-200">
+                  <th className="text-left font-semibold py-2.5 pr-2">Subject</th>
+                  <th className="text-center font-semibold py-2.5 px-1 sm:px-2">CQ</th>
+                  <th className="text-center font-semibold py-2.5 px-1 sm:px-2">MCQ</th>
+                  <th className="text-center font-semibold py-2.5 px-1 sm:px-2">Total</th>
+                  <th className="text-center font-semibold py-2.5 pl-1 sm:pl-2">Grade</th>
                 </tr>
               </thead>
               <tbody>
                 {subjects.map((s) => (
                   <tr key={s.subject} className="border-b border-gray-100 last:border-0">
-                    <td className="py-2.5 pr-3">
+                    <td className="py-2.5 pr-2 break-words">
                       <span className="font-medium text-gray-900">{s.subject}</span>
-                      <span className="block text-[11px] text-gray-400">
+                      <span className="block text-[10px] sm:text-[11px] text-gray-400 leading-snug">
                         {s.full ? `Full marks ${s.full}` : 'Full marks not set'}
                         {s.bonus > 0 && ` · +${fmtMark(s.bonus)} fourth-subject bonus`}
                       </span>
                     </td>
                     <td
-                      className={`py-2.5 px-2 text-center ${s.cqFail && !s.totalOnly ? 'text-red-700 font-bold' : 'text-gray-700'}`}
+                      className={`py-2.5 px-1 sm:px-2 text-center ${s.cqFail && !s.totalOnly ? 'text-red-700 font-bold' : 'text-gray-700'}`}
                       title={s.cqFail && !s.totalOnly ? 'CQ below the pass mark' : undefined}
                     >
                       {s.special || s.totalOnly ? '—' : s.mark ? fmtMark(s.mark.cq) : '—'}
                     </td>
                     <td
-                      className={`py-2.5 px-2 text-center ${s.mcqFail && !s.totalOnly ? 'text-red-700 font-bold' : 'text-gray-700'}`}
+                      className={`py-2.5 px-1 sm:px-2 text-center ${s.mcqFail && !s.totalOnly ? 'text-red-700 font-bold' : 'text-gray-700'}`}
                       title={s.mcqFail && !s.totalOnly ? 'MCQ below the pass mark' : undefined}
                     >
                       {s.special || s.totalOnly ? '—' : s.mark ? fmtMark(s.mark.mcq) : '—'}
                     </td>
                     <td
-                      className={`py-2.5 px-2 text-center font-bold ${
+                      className={`py-2.5 px-1 sm:px-2 text-center font-bold ${
                         s.totalOnly && s.fails.length > 0 ? 'text-red-700' : 'text-gray-900'
                       }`}
                     >
                       {s.special ?? (s.total != null ? fmtMark(s.total) : '—')}
                     </td>
-                    <td className="py-2.5 pl-2 text-center">
+                    <td className="py-2.5 pl-1 sm:pl-2 text-center">
                       {s.special ? (
-                        <span className="text-xs font-medium text-amber-700">
+                        <span className="text-[10px] sm:text-xs font-medium text-amber-700">
                           {s.special === 'A' ? 'Absent' : 'Expelled'}
                         </span>
                       ) : s.grade ? (
                         <span
-                          className={`inline-flex min-w-[2.5rem] justify-center px-2 py-0.5 rounded-full text-xs font-bold border ${s.grade.tone}`}
+                          className={`inline-flex min-w-[2rem] sm:min-w-[2.5rem] justify-center px-1.5 sm:px-2 py-0.5 rounded-full text-[11px] sm:text-xs font-bold border ${s.grade.tone}`}
                         >
                           {s.grade.label}
                         </span>
@@ -270,7 +277,9 @@ function MarksheetCard({
         <div>
           <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-wide text-gray-500">Result</p>
           <p className="mt-1">
-            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-sm font-bold ${statusStyles}`}>
+            <span
+              className={`inline-flex flex-wrap items-center gap-1.5 px-3 py-1 rounded-full border text-xs sm:text-sm font-bold leading-snug ${statusStyles}`}
+            >
               {status.tone === 'bad' ? <XCircle size={14} /> : <CheckCircle2 size={14} />}
               {status.label}
             </span>
@@ -290,9 +299,9 @@ function MarksheetCard({
 
 export default function HSCResult() {
   useSEO({
-    title: 'HSC Examination Result',
+    title: 'College Internal Exam Result',
     description:
-      'Check an HSC examination result of Sufia Motin Mohila College by session, class roll and group. Published results are open to students and guardians — no sign-in needed.',
+      'Check a college internal exam result of Sufia Motin Mohila College by session, class roll and group. Published results are open to students and guardians — no sign-in needed.',
     path: '/hsc-result',
   });
 
@@ -409,7 +418,7 @@ export default function HSCResult() {
         <PageHeader
         badge="Examination Result"
         badgeIcon={<GraduationCap size={16} />}
-        title="HSC Examination Result"
+        title="College Internal Exam Result"
         subtitle="Enter the session, your class roll and group to see the result published by the college. No login is needed."
         meta={
           <>
@@ -503,14 +512,18 @@ export default function HSCResult() {
               <input
                 id="resultRoll"
                 type="text"
-                inputMode="numeric"
+                inputMode="text"
                 value={roll}
                 onChange={(e) => setRoll(e.target.value)}
                 placeholder="e.g. 1125"
+                aria-describedby="resultRollHelp"
                 className="input"
                 autoComplete="off"
                 required
               />
+              <p id="resultRollHelp" className="mt-1 text-xs text-gray-400">
+                Written as 1, 01 or 1/01/001 — all mean roll 1.
+              </p>
             </div>
             <div className="form-group">
               <label className="label" htmlFor="resultGroup">
@@ -536,7 +549,11 @@ export default function HSCResult() {
           <div className="mt-4 rounded-xl border border-gray-200 bg-gray-50/70 p-4 flex flex-col sm:flex-row sm:items-end gap-3">
             <div className="form-group flex-1">
               <label className="label" htmlFor="resultCaptcha">
-                Human check — what is {captcha.a} + {captcha.b}?
+                Human check — what is{' '}
+                <span className="text-lg sm:text-xl font-bold text-gray-900 align-middle">
+                  {captcha.a} + {captcha.b}
+                </span>
+                ?
               </label>
               <input
                 id="resultCaptcha"

@@ -99,6 +99,17 @@ router.get('/public/options', async (req, res) => {
   }
 });
 
+// A roll typed with padding or separators ("1/01/001/", "1/1", "01") is the
+// same roll as "1": the trailing number is the roll and its leading zeros are
+// only padding.
+function normalizeRoll(value) {
+  const parts = String(value || '')
+    .split(/[^0-9]+/)
+    .filter(Boolean);
+  if (parts.length === 0) return '';
+  return parts[parts.length - 1].replace(/^0+(?=\d)/, '');
+}
+
 // GET /api/exams/public/result?session=&roll=&group=&exam_id= - published HSC result for one student.
 // Public on purpose (the /hsc-result page), so it answers only with the
 // caller's own marks and must be declared before the staff-only /:id/result.
@@ -106,7 +117,8 @@ router.get('/public/result', async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
     const session = String(req.query.session || '').trim();
-    const roll = String(req.query.roll || '').trim();
+    const rollInput = String(req.query.roll || '').trim();
+    const roll = normalizeRoll(rollInput);
     const group = String(req.query.group || '').trim();
     const examId = String(req.query.exam_id || '').trim();
 
@@ -114,9 +126,12 @@ router.get('/public/result', async (req, res) => {
       return res.status(400).json({ error: 'Session, roll and group are required.' });
     }
 
+    // Match the register as stored, and also the normalised roll, so a padded
+    // or separated entry still finds the student.
     const studentRows = await sql`
       SELECT * FROM students
-      WHERE program = 'HSC' AND session = ${session} AND trim(class_roll) = ${roll}
+      WHERE program = 'HSC' AND session = ${session}
+        AND (trim(class_roll) = ${rollInput} OR trim(class_roll) = ${roll})
       LIMIT 1
     `;
     const student = studentRows[0];
