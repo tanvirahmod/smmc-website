@@ -94,6 +94,7 @@ function createApp({ spaDir } = {}) {
   const authRouter = require('./routes/auth');
   const departmentsRouter = require('./routes/departments');
   const incourseRouter = require('./routes/incourse');
+  const testimonialsRouter = require('./routes/testimonials');
 
   app.use('/api/students', studentsRouter);
   app.use('/api/teachers', teachersRouter);
@@ -102,6 +103,7 @@ function createApp({ spaDir } = {}) {
   app.use('/api/auth', authRouter);
   app.use('/api/departments', departmentsRouter);
   app.use('/api/incourse', incourseRouter);
+  app.use('/api/testimonials', testimonialsRouter);
 
   // Unmatched /api paths must answer JSON, not the SPA: the client classifies a
   // 5xx or HTML body as "API server did not respond", which would hide a plain

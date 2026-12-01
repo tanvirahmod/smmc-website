@@ -33,6 +33,7 @@ import {
   type TestimonialProgram,
   type TestimonialStatus,
 } from '@/lib/testimonial';
+import { shareTestimonialPDF } from '@/lib/testimonialShare';
 
 const PROGRAM_HINT: Record<TestimonialProgram, string> = {
   Honours: 'Four-year Honours degree under the National University, Bangladesh.',
@@ -55,6 +56,7 @@ export default function Testimonial() {
   const [body, setBody] = useState('');
   const [bodyEdited, setBodyEdited] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
 
   useSEO({
@@ -120,6 +122,31 @@ export default function Testimonial() {
   if (!fields.session.trim()) missing.push('session');
   if (!fields.department.trim()) missing.push(program === 'HSC' ? 'group' : 'department');
   if (!fields.passingYear.trim()) missing.push('passing year');
+
+  /**
+   * Sends the certificate itself: the PDF is uploaded for a one-time link, which
+   * is appended to the WhatsApp message. The chat tab is opened while the click
+   * is still a user gesture, then pointed at the filled-in chat once the upload
+   * finishes — a window opened after an await would be blocked as a popup.
+   */
+  const handleWhatsApp = async () => {
+    if (!ready || sending) return;
+    setError('');
+    setSending(true);
+    const tab = window.open('', '_blank');
+    let link = testimonialWhatsAppLink(data);
+    try {
+      const share = await shareTestimonialPDF(data);
+      link = testimonialWhatsAppLink(data, share.url);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'The certificate link could not be created.';
+      setError(`${reason} Sending your details without the PDF link this time.`);
+    } finally {
+      setSending(false);
+    }
+    if (tab) tab.location.href = link;
+    else window.location.href = link;
+  };
 
   const handleDownload = async () => {
     setError('');
@@ -483,9 +510,8 @@ export default function Testimonial() {
                       </div>
                     </div>
                     <div className="text-center">
-                      <div className="w-28 border-t border-gray-400 pt-1">
+                      <div className="w-28">
                         <p className="text-[11px] font-semibold text-gray-800">Principal</p>
-                        <p className="text-[9px] text-gray-500">{COLLEGE_NAME}</p>
                       </div>
                     </div>
                   </div>
@@ -525,23 +551,20 @@ export default function Testimonial() {
                   <Download size={18} />
                   {downloading ? 'Creating PDF…' : 'Download PDF'}
                 </button>
-                <a
-                  href={ready ? testimonialWhatsAppLink(data) : undefined}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-disabled={!ready}
-                  onClick={(e) => {
-                    if (!ready) e.preventDefault();
-                  }}
-                  className={`btn-outline w-full justify-center ${!ready ? 'opacity-50 cursor-not-allowed pointer-events-none' : ''}`}
+                <button
+                  type="button"
+                  onClick={handleWhatsApp}
+                  disabled={!ready || sending}
+                  className="btn-outline w-full justify-center disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <MessageCircle size={18} />
-                  Send on WhatsApp
-                </a>
+                  {sending ? 'Preparing the link…' : 'Send on WhatsApp'}
+                </button>
               </div>
               <p className="mt-3 text-xs text-gray-500 leading-relaxed">
-                WhatsApp opens a chat with <span className="font-semibold text-gray-700">{COLLEGE_WHATSAPP_DISPLAY}</span> and
-                fills in your details. Attach the downloaded PDF in that chat to send the document itself.
+                WhatsApp opens a chat with <span className="font-semibold text-gray-700">{COLLEGE_WHATSAPP_DISPLAY}</span> with your details and a
+                one-time link to the certificate. The college can open the PDF from that link; it is deleted once downloaded
+                and expires after 48 hours if it is never opened.
               </p>
             </div>
 

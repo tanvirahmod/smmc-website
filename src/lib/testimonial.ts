@@ -301,8 +301,13 @@ export function testimonialDetailRows(data: TestimonialData): { label: string; v
   return rows;
 }
 
-/** Signed-off text sent to the college office on WhatsApp. */
-export function testimonialWhatsAppLink(data: TestimonialData): string {
+/**
+ * Signed-off text sent to the college office on WhatsApp.
+ *
+ * When the PDF has been uploaded, `shareUrl` is a short-lived one-time link to
+ * it, appended to the message so the office can open the certificate itself.
+ */
+export function testimonialWhatsAppLink(data: TestimonialData, shareUrl?: string): string {
   const rows = testimonialDetailRows(data).map((r) => `${r.label}: ${r.value}`);
   const text = [
     '*Student Testimonial request*',
@@ -317,6 +322,7 @@ export function testimonialWhatsAppLink(data: TestimonialData): string {
     '',
     data.body,
     '',
+    ...(shareUrl ? ['Certificate PDF (one-time link, expires in 48 hours):', shareUrl, ''] : []),
     'Sent from the college website.',
   ].join('\n');
   return `https://wa.me/${COLLEGE_WHATSAPP}?text=${encodeURIComponent(text)}`;
@@ -492,10 +498,10 @@ function shapedLineImage(text: string, pt: number, bold: boolean, color: string)
 }
 
 /**
- * Builds and saves the certificate as a PDF. Text stays vector unless it needs
- * complex shaping, in which case only that line is placed as a crisp image.
+ * Builds the certificate as a PDF. Text stays vector unless it needs complex
+ * shaping, in which case only that line is placed as a crisp image.
  */
-export async function downloadTestimonialPDF(data: TestimonialData): Promise<void> {
+export async function buildTestimonialPDF(data: TestimonialData): Promise<import('jspdf').jsPDF> {
   const { default: jsPDF } = await import('jspdf');
   const [unicodeReady, logo] = await Promise.all([loadUnicodeFont(), loadLogo()]);
   const watermark = await loadWatermark();
@@ -834,7 +840,8 @@ export async function downloadTestimonialPDF(data: TestimonialData): Promise<voi
   });
 
   // --- Signature block -------------------------------------------------------
-  const sigY = 258.5;
+  // 25 px above the old spot (1 px = 25.4/96 mm).
+  const sigY = 251.9;
   const sealX = margin + 22;
   doc.setDrawColor(...hair);
   doc.setLineWidth(0.55);
@@ -848,16 +855,10 @@ export async function downloadTestimonialPDF(data: TestimonialData): Promise<voi
 
   const sigRight = pageW - margin - 6;
   const sigLeft = sigRight - 62;
-  doc.setDrawColor(...ink);
-  doc.setLineWidth(0.35);
-  doc.line(sigLeft, sigY, sigRight, sigY);
   const sigCenter = (sigLeft + sigRight) / 2;
   setFont(9.6, true);
   doc.setTextColor(...ink);
-  doc.text('Principal', sigCenter, sigY + 5.2, { align: 'center' });
-  setFont(7.4, false);
-  doc.setTextColor(...gray);
-  doc.text(COLLEGE_NAME, sigCenter, sigY + 9.3, { align: 'center' });
+  doc.text('Principal', sigCenter, sigY + 4.6, { align: 'center' });
 
   // --- Footer ----------------------------------------------------------------
   doc.setDrawColor(...hair);
@@ -872,5 +873,11 @@ export async function downloadTestimonialPDF(data: TestimonialData): Promise<voi
     { align: 'center' }
   );
 
+  return doc;
+}
+
+/** Builds the certificate and saves it to the student's downloads. */
+export async function downloadTestimonialPDF(data: TestimonialData): Promise<void> {
+  const doc = await buildTestimonialPDF(data);
   doc.save(testimonialFileName(data));
 }
