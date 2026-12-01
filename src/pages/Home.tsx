@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Award, BookOpen, Users, Trophy, ArrowRight, Calendar, GraduationCap,
   Megaphone, ClipboardList, Building2, Phone, Mail, ChevronRight,
-  Landmark, Target, Eye,
+  Landmark, Target, Eye, FileText,
 } from 'lucide-react';
 import { fetchNotices, Notice } from '@/lib/apiClient';
 import { DEPARTMENT_NAV } from '@/lib/departments';
@@ -64,6 +64,7 @@ export default function Home() {
     { icon: Building2, title: 'Departments', desc: 'Honours & Degree programs', to: '/departments/honours-english' },
     { icon: Users, title: 'Our Teachers', desc: 'Faculty directory', to: '/teachers' },
     { icon: GraduationCap, title: 'HSC Result', desc: 'Result by session, roll & group', to: '/hsc-result' },
+    { icon: FileText, title: 'Student Testimonial', desc: 'Certificate — download or WhatsApp', to: '/testimonial' },
   ];
 
   return (

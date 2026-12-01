@@ -11,6 +11,7 @@ import Admission from '@/pages/Admission';
 import HSCResult from '@/pages/HSCResult';
 import Teachers from '@/pages/Teachers';
 import DepartmentPage from '@/pages/DepartmentPage';
+import Testimonial from '@/pages/Testimonial';
 import Login from '@/pages/Login';
 import TeacherProfile from '@/pages/TeacherProfile';
 import TeacherStudents from '@/pages/TeacherStudents';
@@ -45,7 +46,9 @@ function AppContent() {
           <Route path="/admission" element={<Admission />} />
           <Route path="/hsc-result" element={<HSCResult />} />
           <Route path="/teachers" element={<Teachers />} />
-          <Route path="/departments/:slug" element={<DepartmentPage />} />          <Route path="/login" element={<Login />} />
+          <Route path="/departments/:slug" element={<DepartmentPage />} />
+          <Route path="/testimonial" element={<Testimonial />} />
+          <Route path="/login" element={<Login />} />
           <Route path="/teacher-profile" element={<TeacherProfile />} />
           <Route path="/teacher-students" element={<TeacherStudents />} />
           <Route path="/student-profile" element={<StudentProfile />} />
