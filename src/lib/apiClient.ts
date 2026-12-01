@@ -165,13 +165,34 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 import type { Teacher, Notice, Student, Exam, ExamMark, ExamPracticalMark, DepartmentStaff } from './api';
 
 // --- Notices ---
+/** Every notice, newest first — the main board includes department notices. */
 export async function fetchNotices(department?: string): Promise<Notice[]> {
   const params = department ? `?department=${encodeURIComponent(department)}` : '';
   return request<Notice[]>(`/notices${params}`);
 }
 
-export async function createNotice(principal_id: string, principal_password: string, title: string, content: string, category: string, noticeClass: string): Promise<Notice> {
-  return request<Notice>('/notices', { method: 'POST', body: JSON.stringify({ principalId: principal_id, principalPassword: principal_password, title, content, category, noticeClass }) });
+/** Only college-wide notices, with no department ones mixed in. */
+export async function fetchMainNotices(): Promise<Notice[]> {
+  return request<Notice[]>('/notices?board=main');
+}
+
+/** One optional image/PDF attached to a notice. */
+export interface NoticeAttachmentInput {
+  url: string;
+  name: string;
+  type: string;
+}
+
+function attachmentBody(attachment?: NoticeAttachmentInput | null): Record<string, string | null> {
+  return {
+    attachmentUrl: attachment?.url ?? null,
+    attachmentName: attachment?.name ?? null,
+    attachmentType: attachment?.type ?? null,
+  };
+}
+
+export async function createNotice(principal_id: string, principal_password: string, title: string, content: string, category: string, noticeClass: string, attachment?: NoticeAttachmentInput | null): Promise<Notice> {
+  return request<Notice>('/notices', { method: 'POST', body: JSON.stringify({ principalId: principal_id, principalPassword: principal_password, title, content, category, noticeClass, ...attachmentBody(attachment) }) });
 }
 
 export async function deleteNotice(principal_id: string, principal_password: string, noticeId: string): Promise<void> {
@@ -210,8 +231,8 @@ export async function toggleTeacherNoticeAccess(principalId: string, principalPa
   return request<Teacher>(`/teachers/${targetTeacherId}/toggle-notice`, { method: 'POST', body: JSON.stringify({ principalId, principalPassword, can_write_notice: canWriteNotice }) });
 }
 
-export async function createTeacherNotice(teacherId: string, teacherPassword: string, title: string, content: string, category: string, noticeClass: string, department?: string): Promise<Notice> {
-  return request<Notice>('/notices', { method: 'POST', body: JSON.stringify({ teacherId, teacherPassword, title, content, category, noticeClass, department }) });
+export async function createTeacherNotice(teacherId: string, teacherPassword: string, title: string, content: string, category: string, noticeClass: string, department?: string, attachment?: NoticeAttachmentInput | null): Promise<Notice> {
+  return request<Notice>('/notices', { method: 'POST', body: JSON.stringify({ teacherId, teacherPassword, title, content, category, noticeClass, department, ...attachmentBody(attachment) }) });
 }
 
 export async function deleteTeacherNotice(teacherId: string, teacherPassword: string, noticeId: string): Promise<void> {
@@ -434,12 +455,15 @@ export async function fetchDepartmentStaff(department?: string, teacherId?: stri
   return request<DepartmentStaff[]>(`/departments/staff${query}`);
 }
 
-export async function saveDepartmentStaff(principalId: string, principalPassword: string, teacherId: string, departmentSlug: string, role: 'head' | 'member'): Promise<DepartmentStaff> {
-  return request<DepartmentStaff>('/departments/staff', { method: 'POST', body: JSON.stringify({ principalId, principalPassword, teacherId, departmentSlug, role }) });
-}
-
-export async function removeDepartmentStaff(principalId: string, principalPassword: string, teacherId: string, departmentSlug: string): Promise<void> {
-  return request<void>('/departments/staff', { method: 'DELETE', body: JSON.stringify({ principalId, principalPassword, teacherId, departmentSlug }) });
+/**
+ * Replace a department's whole staff set in one request. The server applies it
+ * as a single transaction, so a failure never leaves the department half-empty.
+ */
+export async function replaceDepartmentStaff(principalId: string, principalPassword: string, departmentSlug: string, headTeacherId: string | null, memberTeacherIds: string[]): Promise<DepartmentStaff[]> {
+  return request<DepartmentStaff[]>('/departments/staff', {
+    method: 'PUT',
+    body: JSON.stringify({ principalId, principalPassword, departmentSlug, headTeacherId, memberTeacherIds }),
+  });
 }
 
 // --- Students ---

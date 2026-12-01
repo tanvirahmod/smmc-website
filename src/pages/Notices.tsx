@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
   Calendar, Tag, ChevronRight, Search, X,
-  Megaphone, GraduationCap, Award, Sun,
+  Megaphone, GraduationCap, Award, Sun, Building2,
 } from 'lucide-react';
 import { fetchNotices, Notice } from '@/lib/apiClient';
+import { DEPARTMENTS } from '@/lib/departments';
+import { noticeAttachmentOf } from '@/lib/noticeAttachment';
+import NoticeAttachmentView from '@/components/NoticeAttachmentView';
 import PageHeader from '@/components/PageHeader';
 import { useSEO } from '@/lib/useSEO';
 
@@ -264,6 +267,7 @@ export default function Notices() {
                 const accent = categoryAccent[notice.category] || categoryAccent.general;
                 const isExpanded = expandedId === notice.id;
                 const canExpand = notice.content.split('\n').length > 3 || notice.content.length > 200;
+                const attachment = noticeAttachmentOf(notice);
 
                 return (
                   <article
@@ -292,6 +296,12 @@ export default function Notices() {
                             {notice.class}
                           </span>
                         )}
+                        {notice.department && (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-teal-50 text-teal-700 border border-teal-100">
+                            <Building2 size={12} />
+                            {DEPARTMENTS[notice.department]?.title || notice.department}
+                          </span>
+                        )}
                         {notice.author && (
                           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-purple-50 text-purple-700 border border-purple-100">
                             <span className="w-1.5 h-1.5 bg-purple-500 rounded-full" />
@@ -313,6 +323,8 @@ export default function Notices() {
                       >
                         {notice.content}
                       </div>
+
+                      {attachment && <NoticeAttachmentView attachment={attachment} />}
 
                       {/* Read more */}
                       {canExpand && (

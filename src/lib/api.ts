@@ -95,6 +95,10 @@ export interface Notice {
   author: string | null;
   /** Department slug for department notices; null = main notice board. */
   department: string | null;
+  /** Optional attachment (image or PDF) stored as a data URL. */
+  attachment_url: string | null;
+  attachment_name: string | null;
+  attachment_type: string | null;
   published_date: string;
   created_at: string;
 }
@@ -112,66 +116,6 @@ export interface DepartmentStaff {
   teacher_id: string;
   role: 'head' | 'member';
   created_at: string;
-}
-
-const VALID_DEPARTMENT_SLUGS = [
-  'honours-english',
-  'honours-political-science',
-  'honours-sociology',
-  'degree-ba',
-  'degree-bss',
-];
-
-export async function fetchDepartmentStaff(department?: string, teacherId?: string): Promise<DepartmentStaff[]> {
-  let rows;
-  if (department && teacherId) {
-    rows = await sql`SELECT * FROM department_staff WHERE department_slug = ${department} AND teacher_id = ${teacherId} ORDER BY role ASC`;
-  } else if (department) {
-    rows = await sql`SELECT * FROM department_staff WHERE department_slug = ${department} ORDER BY role ASC`;
-  } else if (teacherId) {
-    rows = await sql`SELECT * FROM department_staff WHERE teacher_id = ${teacherId} ORDER BY department_slug ASC`;
-  } else {
-    rows = await sql`SELECT * FROM department_staff ORDER BY department_slug ASC, role ASC`;
-  }
-  return rows as DepartmentStaff[];
-}
-
-export async function saveDepartmentStaff(
-  principal_id: string,
-  principal_password: string,
-  teacherId: string,
-  departmentSlug: string,
-  role: 'head' | 'member'
-): Promise<DepartmentStaff> {
-  const principalRows = await sql`SELECT * FROM teachers WHERE teacher_id = ${principal_id}`;
-  const principal = principalRows[0] as Teacher | undefined;
-  if (!principal || !principal.is_principal || principal.password !== principal_password) {
-    throw new Error('Unauthorized');
-  }
-  if (!VALID_DEPARTMENT_SLUGS.includes(departmentSlug)) throw new Error('Invalid department');
-  if (role !== 'head' && role !== 'member') throw new Error('Role must be head or member');
-  const rows = await sql`
-    INSERT INTO department_staff (department_slug, teacher_id, role)
-    VALUES (${departmentSlug}, ${teacherId}, ${role})
-    ON CONFLICT (department_slug, teacher_id)
-    DO UPDATE SET role = ${role}
-    RETURNING *
-  `;
-  return rows[0] as DepartmentStaff;
-}
-
-export async function removeDepartmentStaff(
-  principal_id: string,
-  principal_password: string,
-  teacherId: string,
-  departmentSlug: string
-): Promise<void> {
-  const principalRows = await sql`SELECT * FROM teachers WHERE teacher_id = ${principal_id}`;
-  const principal = principalRows[0] as Teacher | undefined;
-  if (!principal || !principal.is_principal || principal.password !== principal_password) {
-    throw new Error('Unauthorized');
-  }
-  await sql`DELETE FROM department_staff WHERE department_slug = ${departmentSlug} AND teacher_id = ${teacherId}`;
 }
 
 export async function fetchTeachers(): Promise<Teacher[]> {
@@ -312,6 +256,14 @@ export async function deleteNotice(principal_id: string, principal_password: str
 
   await sql`DELETE FROM notices WHERE id = ${noticeId}`;
 }
+
+const VALID_DEPARTMENT_SLUGS = [
+  'honours-english',
+  'honours-political-science',
+  'honours-sociology',
+  'degree-ba',
+  'degree-bss',
+];
 
 export async function createTeacherNotice(
   teacher_id: string,

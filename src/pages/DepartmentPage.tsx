@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { GraduationCap, BookOpen, Briefcase, Users, ArrowRight, Clock, Award, Phone, CalendarDays } from 'lucide-react';
+import { GraduationCap, BookOpen, Briefcase, Users, ArrowRight, Clock, Award, Phone, CalendarDays, Mail } from 'lucide-react';
 import PageHeader from '@/components/PageHeader';
 import NotFound from '@/pages/NotFound';
 import { DEPARTMENTS } from '@/lib/departments';
-import { fetchTeachers, fetchNotices, fetchDepartmentStaff, type Teacher, type Notice, type DepartmentStaff } from '@/lib/apiClient';
+import { fetchTeachers, fetchNotices, fetchMainNotices, fetchDepartmentStaff, type Teacher, type Notice, type DepartmentStaff } from '@/lib/apiClient';
+import { noticeAttachmentOf } from '@/lib/noticeAttachment';
+import NoticeAttachmentView from '@/components/NoticeAttachmentView';
 import { useSEO } from '@/lib/useSEO';
 
 /** "2023-07-01" -> "1 Jul 2023"; passes through anything unparseable. */
@@ -34,10 +36,9 @@ function TeacherMiniCard({ teacher }: { teacher: Teacher }) {  return (
         {teacher.designation && (
           <p className="text-xs text-green-700 font-medium truncate">{teacher.designation}</p>
         )}
-        <p className="text-xs text-gray-500 truncate">
-          {teacher.subject || ''}
-          {teacher.subject && teacher.teacher_id ? ' · ' : ''}{teacher.teacher_id}
-        </p>
+        {teacher.subject && (
+          <p className="text-xs text-gray-500 truncate">{teacher.subject}</p>
+        )}
         {teacher.mobile_number && (
           <p className="text-xs text-gray-500 truncate flex items-center gap-1 mt-0.5">
             <Phone size={11} className="flex-shrink-0" />
@@ -57,6 +58,59 @@ function TeacherMiniCard({ teacher }: { teacher: Teacher }) {  return (
   );
 }
 
+/** The department head, featured at the top of the faculty band. */
+function HeadCard({ teacher }: { teacher: Teacher }) {
+  const name = teacher.full_name || 'Profile not updated';
+  return (
+    <div className="relative h-full overflow-hidden rounded-2xl bg-gradient-to-br from-green-700 via-green-800 to-green-950 text-white p-5">
+      <div className="absolute inset-0 hero-pattern opacity-40" aria-hidden="true" />
+      <span className="relative inline-block bg-amber-400 text-amber-950 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider">
+        Department Head
+      </span>
+      <div className="relative flex items-center gap-4 mt-4">
+        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border-2 border-white/70 bg-white/15 flex items-center justify-center text-2xl font-bold flex-shrink-0">
+          {teacher.profile_pic_url ? (
+            <img src={teacher.profile_pic_url} alt={name} className="w-full h-full object-cover" />
+          ) : (
+            name.charAt(0).toUpperCase()
+          )}
+        </div>
+        <div className="min-w-0">
+          <h3 className="font-display text-lg sm:text-xl font-bold leading-tight break-words">{name}</h3>
+          {teacher.designation && <p className="text-green-200 text-sm mt-0.5">{teacher.designation}</p>}
+        </div>
+      </div>
+      <div className="relative flex flex-wrap items-center gap-1.5 mt-3 text-[11px]">
+        {teacher.subject && (
+          <span className="px-2.5 py-1 rounded-full bg-white/15 border border-white/20">{teacher.subject}</span>
+        )}
+      </div>
+      {(teacher.mobile_number || teacher.email) && (
+        <div className="relative flex flex-wrap items-center gap-2 mt-3 text-xs">
+          {teacher.mobile_number && (
+            <a
+              href={`tel:${teacher.mobile_number}`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 border border-white/20 hover:bg-white/25 transition-colors"
+            >
+              <Phone size={13} />
+              {teacher.mobile_number}
+            </a>
+          )}
+          {teacher.email && (
+            <a
+              href={`mailto:${teacher.email}`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 border border-white/20 hover:bg-white/25 transition-colors max-w-full"
+            >
+              <Mail size={13} className="flex-shrink-0" />
+              <span className="truncate">{teacher.email}</span>
+            </a>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function DepartmentPage() {
   const { slug = '' } = useParams();
   const navigate = useNavigate();
@@ -68,6 +122,7 @@ export default function DepartmentPage() {
   const [deptNotices, setDeptNotices] = useState<Notice[]>([]);
   const [mainNotices, setMainNotices] = useState<Notice[]>([]);
   const [loadingNotices, setLoadingNotices] = useState(true);
+  const [loadingStaff, setLoadingStaff] = useState(true);
 
   useSEO({
     title: dept ? `${dept.title} | ${dept.group}` : 'Department',
@@ -86,6 +141,7 @@ export default function DepartmentPage() {
     let cancelled = false;
     setLoadingFaculty(true);
     setLoadingNotices(true);
+    setLoadingStaff(true);
     fetchTeachers()
       .then((teachers) => {
         if (cancelled) return;
@@ -97,7 +153,7 @@ export default function DepartmentPage() {
       .finally(() => {
         if (!cancelled) setLoadingFaculty(false);
       });
-    Promise.all([fetchDepartmentStaff(slug), fetchNotices(slug), fetchNotices()])
+    Promise.all([fetchDepartmentStaff(slug), fetchNotices(slug), fetchMainNotices()])
       .then(([staff, deptNs, mainNs]) => {
         if (cancelled) return;
         setDeptStaff(staff);
@@ -106,7 +162,10 @@ export default function DepartmentPage() {
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setLoadingNotices(false);
+        if (!cancelled) {
+          setLoadingNotices(false);
+          setLoadingStaff(false);
+        }
       });
     return () => {
       cancelled = true;
@@ -124,6 +183,8 @@ export default function DepartmentPage() {
     .filter((t): t is Teacher => !!t);
   // Before the principal assigns staff, fall back to subject-matched faculty.
   const showFallbackFaculty = deptStaff.length === 0;
+  const teachersToShow = showFallbackFaculty ? faculty : memberTeachers;
+  const teacherCount = (headTeacher ? 1 : 0) + teachersToShow.length;
 
   return (
     <div>
@@ -147,6 +208,95 @@ export default function DepartmentPage() {
       />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 md:py-12 -mt-6 relative z-10">
+        {/* Faculty band — the people come first */}
+        <section className="card overflow-hidden mb-8 animate-fade-in" aria-labelledby="dept-faculty">
+          <div className="relative overflow-hidden bg-gradient-to-br from-green-800 via-green-900 to-green-950 text-white px-5 sm:px-8 py-5">
+            <div className="absolute inset-0 hero-pattern opacity-40" aria-hidden="true" />
+            <div className="relative flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-white/10 border border-white/15 flex-shrink-0">
+                <Users size={22} className="text-amber-300" />
+              </span>
+              <div className="min-w-0">
+                <h2 id="dept-faculty" className="font-display text-lg sm:text-xl font-bold leading-tight">
+                  Faculty
+                </h2>
+                <p className="text-xs sm:text-sm text-green-100">
+                  {teacherCount === 0
+                    ? 'Teacher profiles for this department are being updated.'
+                    : `${teacherCount} teacher${teacherCount === 1 ? '' : 's'} teaching in this department`}
+                </p>
+              </div>
+              <button
+                onClick={() => navigate('/teachers')}
+                className="ml-auto inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-green-50 bg-white/10 hover:bg-white/20 border border-white/15 rounded-full px-3.5 py-2 transition-colors"
+              >
+                All teachers <ArrowRight size={14} />
+              </button>
+            </div>
+          </div>
+
+          <div className="p-4 sm:p-6">
+            {loadingFaculty || loadingStaff ? (
+              <div className="grid gap-4 lg:grid-cols-[minmax(0,320px)_1fr]" role="status" aria-label="Loading department faculty">
+                <div className="h-52 rounded-2xl bg-gray-100 animate-pulse" />
+                <div className="grid sm:grid-cols-2 gap-3">
+                  {[1, 2, 3, 4].map((i) => (
+                    <div key={i} className="flex items-center gap-3 p-3 bg-gray-50 rounded-2xl animate-pulse">
+                      <div className="w-16 h-16 rounded-2xl bg-gray-200 flex-shrink-0" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-4 bg-gray-200 rounded w-2/3" />
+                        <div className="h-3 bg-gray-200 rounded w-1/2" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="grid gap-4 lg:grid-cols-[minmax(0,320px)_1fr]">
+                <div>
+                  {headTeacher ? (
+                    <HeadCard teacher={headTeacher} />
+                  ) : (
+                    <div className="h-full min-h-[11rem] rounded-2xl border-2 border-dashed border-gray-200 bg-gray-50/60 flex flex-col items-center justify-center text-center px-5 py-6">
+                      <span className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-white border border-gray-200 text-gray-400 mb-2">
+                        <Users size={20} />
+                      </span>
+                      <p className="text-sm font-semibold text-gray-700">Department head</p>
+                      <p className="text-xs text-gray-500 mt-0.5">Will be announced soon.</p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-3 mb-2.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                      {showFallbackFaculty ? 'Faculty' : 'Teachers'}
+                    </p>
+                    {showFallbackFaculty && faculty.length > 0 && (
+                      <p className="text-[11px] text-gray-400">Matched by subject</p>
+                    )}
+                  </div>
+                  {teachersToShow.length === 0 ? (
+                    <p className="text-gray-500 text-sm bg-gray-50 border border-gray-100 rounded-xl px-4 py-6 text-center">
+                      Faculty profiles for this department are being updated. Visit the{' '}
+                      <button onClick={() => navigate('/teachers')} className="text-green-700 font-medium hover:underline">
+                        Our Teachers
+                      </button>{' '}
+                      page for the full directory.
+                    </p>
+                  ) : (
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      {teachersToShow.map((t) => (
+                        <TeacherMiniCard key={t.id} teacher={t} />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
         {/* About */}
         <div className="card card-elevated p-6 md:p-8 mb-8 animate-fade-in">
           <h2 className="font-display text-xl md:text-2xl font-bold text-gray-900 mb-4">About the Program</h2>
@@ -177,7 +327,7 @@ export default function DepartmentPage() {
           </div>
         </div>
 
-        {/* Careers + Faculty */}
+        {/* Careers + Program facts */}
         <div className="grid lg:grid-cols-2 gap-4 sm:gap-6 mb-8">
           <div className="card p-6 md:p-8">
             <h2 className="font-display text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
@@ -194,125 +344,31 @@ export default function DepartmentPage() {
             </ul>
           </div>
 
-          <div className="card overflow-hidden md:p-0">
-            <div className="p-6 md:p-8 pb-0">
-              <h2 className="font-display text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
-                <Users size={20} className="text-green-700" />
-                Department Leadership
-              </h2>
-            </div>
-            {loadingFaculty ? (
-              <div className="p-6 md:p-8 pt-0 space-y-3" role="status">
-                {[1, 2].map((i) => (
-                  <div key={i} className="flex items-center gap-3 animate-pulse">
-                    <div className="w-12 h-12 rounded-xl bg-gray-200 flex-shrink-0" />
-                    <div className="flex-1">
-                      <div className="h-4 bg-gray-200 rounded w-2/3 mb-2" />
-                      <div className="h-3 bg-gray-200 rounded w-1/3" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <>
-                {headTeacher ? (
-                  <div className="px-6 md:px-8">
-                    <div className="relative rounded-2xl overflow-hidden bg-gradient-to-br from-green-700 via-green-800 to-green-950 text-white text-center px-6 pt-8 pb-6">
-                      <div className="absolute inset-0 hero-pattern opacity-40" aria-hidden="true" />
-                      <span className="relative inline-block bg-amber-400 text-amber-950 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide mb-4">
-                        Department Head
-                      </span>
-                      <div className="relative w-28 h-28 rounded-full border-4 border-white/80 overflow-hidden mx-auto mb-4 shadow-lift bg-white/15 flex items-center justify-center">
-                        {headTeacher.profile_pic_url ? (
-                          <img
-                            src={headTeacher.profile_pic_url}
-                            alt={headTeacher.full_name || headTeacher.teacher_id}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <span className="text-4xl font-bold">
-                            {(headTeacher.full_name || headTeacher.teacher_id).charAt(0).toUpperCase()}
-                          </span>
-                        )}
-                      </div>
-                      <h3 className="relative font-display text-xl md:text-2xl font-bold break-words">
-                        {headTeacher.full_name || 'Profile not updated'}
-                      </h3>
-                      {headTeacher.designation && (
-                        <p className="relative text-green-200 font-medium mt-1">{headTeacher.designation}</p>
-                      )}
-                      <div className="relative mt-3 flex flex-wrap items-center justify-center gap-2 text-xs">
-                        {headTeacher.subject && (
-                          <span className="px-2.5 py-1 rounded-full bg-white/15 border border-white/20">
-                            {headTeacher.subject}
-                          </span>
-                        )}
-                        <span className="px-2.5 py-1 rounded-full bg-white/15 border border-white/20">
-                          ID: {headTeacher.teacher_id}
-                        </span>
-                      </div>
-                      {headTeacher.email && (
-                        <p className="relative text-green-100/80 text-xs mt-2 break-all">{headTeacher.email}</p>
-                      )}
-                      {(headTeacher.mobile_number || headTeacher.joining_date) && (
-                        <div className="relative mt-3 flex flex-wrap items-center justify-center gap-2 text-xs">
-                          {headTeacher.mobile_number && (
-                            <a
-                              href={`tel:${headTeacher.mobile_number}`}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 border border-white/20 hover:bg-white/25 transition-colors"
-                            >
-                              <Phone size={13} />
-                              {headTeacher.mobile_number}
-                            </a>
-                          )}
-                          {headTeacher.joining_date && (
-                            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 border border-white/20">
-                              <CalendarDays size={13} />
-                              Joined {formatJoiningDate(headTeacher.joining_date)}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="px-6 md:px-8">
-                    <p className="text-gray-500 text-sm bg-gray-50 rounded-xl px-4 py-3 text-center">
-                      Department head will be announced soon.
-                    </p>
-                  </div>
-                )}
-
-                <div className="p-6 md:p-8">
-                  <h3 className="font-semibold text-gray-800 mb-3">Department Teachers</h3>
-                  {showFallbackFaculty ? (
-                    faculty.length === 0 ? (
-                      <p className="text-gray-500 text-sm">
-                        Faculty profiles for this department are being updated. Visit the{' '}
-                        <button onClick={() => navigate('/teachers')} className="text-green-700 font-medium hover:underline">
-                          Our Teachers
-                        </button>{' '}
-                        page for the full directory.
-                      </p>
-                    ) : (
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        {faculty.map((t) => (
-                          <TeacherMiniCard key={t.id} teacher={t} />
-                        ))}
-                      </div>
-                    )
-                  ) : memberTeachers.length === 0 ? (
-                    <p className="text-gray-500 text-sm">No other teachers assigned yet.</p>
-                  ) : (
-                    <div className="grid sm:grid-cols-2 gap-3">
-                      {memberTeachers.map((t) => (
-                        <TeacherMiniCard key={t.id} teacher={t} />
-                      ))}
-                    </div>
-                  )}
+          <div className="card p-6 md:p-8 flex flex-col">
+            <h2 className="font-display text-xl font-bold text-gray-900 mb-1 flex items-center gap-2">
+              <GraduationCap size={20} className="text-green-700" />
+              Program at a Glance
+            </h2>
+            <p className="text-sm text-gray-500 mb-4">
+              {dept.group === 'Honours' ? 'The Honours program' : 'The Degree (Pass) program'} at Sufia Motin Mohila College.
+            </p>
+            <dl className="grid grid-cols-2 gap-3">
+              {[
+                { label: 'Duration', value: dept.duration },
+                { label: 'Affiliation', value: dept.affiliation },
+                { label: 'Department', value: dept.group },
+                { label: 'Faculty', value: teacherCount > 0 ? `${teacherCount} teacher${teacherCount === 1 ? '' : 's'}` : 'Updating' },
+              ].map((fact) => (
+                <div key={fact.label} className="rounded-xl bg-gray-50 border border-gray-100 px-4 py-3 min-w-0">
+                  <dt className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">{fact.label}</dt>
+                  <dd className="mt-1 text-sm font-semibold text-gray-900 break-words">{fact.value}</dd>
                 </div>
-              </>
-            )}
+              ))}
+            </dl>
+            <button onClick={() => navigate('/teachers')} className="btn-outline w-full mt-4 sm:mt-auto">
+              Meet the Faculty
+              <ArrowRight size={18} />
+            </button>
           </div>
         </div>
 
@@ -334,16 +390,20 @@ export default function DepartmentPage() {
               <p className="text-gray-400 text-sm text-center py-6">No department notices yet.</p>
             ) : (
               <div className="space-y-3 max-h-96 overflow-y-auto overscroll-contain">
-                {deptNotices.map((n) => (
-                  <article key={n.id} className="p-4 bg-teal-50/60 border border-teal-100 rounded-xl">
-                    <h3 className="font-semibold text-gray-900 text-sm mb-1 break-words">{n.title}</h3>
-                    <p className="text-sm text-gray-600 line-clamp-3 break-words">{n.content}</p>
-                    <p className="text-xs text-gray-400 mt-2">
-                      {n.author ? `${n.author} · ` : ''}
-                      {new Date(n.published_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
-                    </p>
-                  </article>
-                ))}
+                {deptNotices.map((n) => {
+                  const attachment = noticeAttachmentOf(n);
+                  return (
+                    <article key={n.id} className="p-4 bg-teal-50/60 border border-teal-100 rounded-xl">
+                      <h3 className="font-semibold text-gray-900 text-sm mb-1 break-words">{n.title}</h3>
+                      <p className="text-sm text-gray-600 line-clamp-3 break-words">{n.content}</p>
+                      {attachment && <NoticeAttachmentView attachment={attachment} compact />}
+                      <p className="text-xs text-gray-400 mt-2">
+                        {n.author ? `${n.author} · ` : ''}
+                        {new Date(n.published_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
+                      </p>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </div>

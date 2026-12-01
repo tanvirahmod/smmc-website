@@ -71,9 +71,18 @@ CREATE TABLE IF NOT EXISTS notices (
   category text NOT NULL DEFAULT 'general',
   class text,
   author text,
+  department text,
   published_date date DEFAULT current_date,
   created_at timestamptz DEFAULT now()
 );
+
+-- Older databases created the notices table without these columns.
+ALTER TABLE notices ADD COLUMN IF NOT EXISTS department text;
+
+-- Optional notice attachment (one image or PDF, stored as a data URL).
+ALTER TABLE notices ADD COLUMN IF NOT EXISTS attachment_url text;
+ALTER TABLE notices ADD COLUMN IF NOT EXISTS attachment_name text;
+ALTER TABLE notices ADD COLUMN IF NOT EXISTS attachment_type text;
 
 ALTER TABLE notices ENABLE ROW LEVEL SECURITY;
 
@@ -115,6 +124,20 @@ ALTER TABLE students ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "public_read_students" ON students;
 CREATE POLICY "public_read_students" ON students FOR SELECT
   TO anon, authenticated USING (true);
+
+/*
+# 3b. Department staff assignments
+Which teacher heads or works in each department page. Managed from the
+principal dashboard's Manage Departments tab.
+*/
+CREATE TABLE IF NOT EXISTS department_staff (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  department_slug text NOT NULL,
+  teacher_id text NOT NULL REFERENCES teachers(teacher_id) ON DELETE CASCADE,
+  role text NOT NULL DEFAULT 'member' CHECK (role IN ('head', 'member')),
+  created_at timestamptz DEFAULT now(),
+  UNIQUE (department_slug, teacher_id)
+);
 
 /*
 # 4. Seed initial data

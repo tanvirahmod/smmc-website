@@ -15,6 +15,8 @@ import DashboardShell, { type DashboardNavGroup } from '@/components/DashboardSh
 import TeacherStudentsDirectory from '@/components/TeacherStudentsDirectory';
 import TeacherExamResults from '@/components/TeacherExamResults';
 import IncourseManager from '@/components/IncourseManager';
+import NoticeAttachmentField from '@/components/NoticeAttachmentField';
+import type { NoticeAttachment } from '@/lib/noticeAttachment';
 
 type TeacherWithoutPassword = Omit<Teacher, 'password'>;
 
@@ -116,6 +118,7 @@ export default function TeacherProfile() {
   const [noticeCategory, setNoticeCategory] = useState('general');
   const [noticeClass, setNoticeClass] = useState('all');
   const [noticeTarget, setNoticeTarget] = useState('main');
+  const [noticeAttachment, setNoticeAttachment] = useState<NoticeAttachment | null>(null);
   const [noticeMsg, setNoticeMsg] = useState('');
   const [noticeError, setNoticeError] = useState('');
   const [postingNotice, setPostingNotice] = useState(false);
@@ -317,13 +320,15 @@ export default function TeacherProfile() {
       await createTeacherNotice(
         teacher.teacher_id, password, noticeTitle, noticeContent, noticeCategory,
         noticeClass === 'all' ? '' : noticeClass,
-        noticeTarget === 'main' ? undefined : noticeTarget
+        noticeTarget === 'main' ? undefined : noticeTarget,
+        noticeAttachment
       );
       setNoticeMsg('Notice published successfully!');
       setNoticeTitle('');
       setNoticeContent('');
       setNoticeCategory('general');
       setNoticeClass('all');
+      setNoticeAttachment(null);
       loadMyNotices();
       setTimeout(() => setNoticeMsg(''), 4000);
     } catch (err) {
@@ -649,6 +654,14 @@ export default function TeacherProfile() {
                     placeholder="Notice content..."
                     className="input resize-none"
                     required
+                  />
+                </div>
+                <div className="form-group">
+                  <NoticeAttachmentField
+                    attachment={noticeAttachment}
+                    onChange={setNoticeAttachment}
+                    onError={setNoticeError}
+                    disabled={postingNotice}
                   />
                 </div>
                 <button type="submit" disabled={postingNotice} className="btn-primary w-full">

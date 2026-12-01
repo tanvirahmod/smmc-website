@@ -6,6 +6,8 @@ import { UserPlus, FileText, Trash2, Check, AlertCircle, GraduationCap, Users, S
 import { useAuth } from '@/lib/auth';
 import DashboardShell, { type DashboardNavGroup } from '@/components/DashboardShell';
 import IncourseManager from '@/components/IncourseManager';
+import NoticeAttachmentField from '@/components/NoticeAttachmentField';
+import type { NoticeAttachment } from '@/lib/noticeAttachment';
 import {
   createTeacher, createStudent, createNotice, deleteNotice, fetchNotices,
   fetchTeachers, deleteTeacher, fetchStudents, deleteStudent, bulkCreateStudents, bulkDeleteStudents, bulkCreateTeachers,
@@ -14,7 +16,7 @@ import {
   updateExamPassMarks, getStudentFails, getSubjectPassMarks, isTotalOnlySubject,
   fetchExamMarks, fetchStudentsForExamResult,
   fetchPracticalMarks, savePracticalMarks, MAX_PRACTICAL_MARKS,
-  fetchDepartmentStaff, saveDepartmentStaff, removeDepartmentStaff,
+  fetchDepartmentStaff, replaceDepartmentStaff,
   Exam, ExamMark, ExamPassMarks, ExamPracticalMark, DepartmentStaff,
   Notice, Teacher, Student,
 } from '@/lib/apiClient';
@@ -891,6 +893,7 @@ export default function PrincipalDashboard() {
   const [noticeContent, setNoticeContent] = useState('');
   const [noticeCategory, setNoticeCategory] = useState('general');
   const [noticeClass, setNoticeClass] = useState('all');
+  const [noticeAttachment, setNoticeAttachment] = useState<NoticeAttachment | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [noticeMsg, setNoticeMsg] = useState('');
   const [noticeError, setNoticeError] = useState('');
@@ -938,6 +941,13 @@ export default function PrincipalDashboard() {
   // Manage departments state
   const [deptStaff, setDeptStaff] = useState<DepartmentStaff[]>([]);
   const [deptForm, setDeptForm] = useState<Record<string, { head: string; members: string[] }>>({});
+  // Departments with edits the principal has not saved. Their cards keep those
+  // edits when another department is saved.
+  const [deptDirty, setDeptDirty] = useState<Record<string, boolean>>({});
+  // Saving is only offered once the assignments have loaded: an empty form left
+  // behind by a failed load would wipe the department's real staff.
+  const [deptLoaded, setDeptLoaded] = useState(false);
+  const [deptLoadError, setDeptLoadError] = useState('');
   const [deptSaving, setDeptSaving] = useState<string | null>(null);
   const [deptMsg, setDeptMsg] = useState('');
   const [deptError, setDeptError] = useState('');
@@ -945,44 +955,59 @@ export default function PrincipalDashboard() {
   const loadDeptStaff = useCallback(async () => {
     try {
       setDeptStaff(await fetchDepartmentStaff());
-    } catch { /* ignore */ }
+      setDeptLoadError('');
+      setDeptLoaded(true);
+    } catch (err) {
+      setDeptLoadError(err instanceof Error ? err.message : 'Could not load the department staff.');
+      setDeptLoaded(false);
+    }
   }, []);
 
-  // Rebuild the per-department form whenever assignments reload.
+  // Rebuild each department's form from the saved assignments, leaving a card
+  // the principal is still editing untouched.
   useEffect(() => {
-    const form: Record<string, { head: string; members: string[] }> = {};
-    for (const section of DEPARTMENT_NAV) {
-      for (const item of section.items) {
-        const rows = deptStaff.filter((r) => r.department_slug === item.slug);
-        form[item.slug] = {
-          head: rows.find((r) => r.role === 'head')?.teacher_id || '',
-          members: rows.filter((r) => r.role === 'member').map((r) => r.teacher_id),
-        };
+    setDeptForm((prev) => {
+      const form: Record<string, { head: string; members: string[] }> = {};
+      for (const section of DEPARTMENT_NAV) {
+        for (const item of section.items) {
+          if (deptDirty[item.slug] && prev[item.slug]) {
+            form[item.slug] = prev[item.slug];
+            continue;
+          }
+          const rows = deptStaff.filter((r) => r.department_slug === item.slug);
+          form[item.slug] = {
+            head: rows.find((r) => r.role === 'head')?.teacher_id || '',
+            members: rows.filter((r) => r.role === 'member').map((r) => r.teacher_id),
+          };
+        }
       }
-    }
-    setDeptForm(form);
-  }, [deptStaff]);
+      return form;
+    });
+  }, [deptStaff, deptDirty]);
+
+  const markDeptDirty = (slug: string) =>
+    setDeptDirty((prev) => (prev[slug] ? prev : { ...prev, [slug]: true }));
 
   const handleSaveDeptStaff = async (slug: string) => {
     if (!teacher) return;
+    if (!deptLoaded) {
+      setDeptError('The current department staff have not loaded yet. Reload the list before saving.');
+      return;
+    }
     const form = deptForm[slug] || { head: '', members: [] };
     setDeptSaving(slug);
     setDeptError('');
     setDeptMsg('');
     try {
-      const current = deptStaff.filter((r) => r.department_slug === slug);
-      for (const r of current) {
-        await removeDepartmentStaff(teacher.teacher_id, password, r.teacher_id, slug);
-      }
-      if (form.head) {
-        await saveDepartmentStaff(teacher.teacher_id, password, form.head, slug, 'head');
-      }
-      for (const m of form.members) {
-        if (m !== form.head) {
-          await saveDepartmentStaff(teacher.teacher_id, password, m, slug, 'member');
-        }
-      }
-      await loadDeptStaff();
+      // One transactional request, so the department is never left half-saved.
+      const saved = await replaceDepartmentStaff(
+        teacher.teacher_id, password, slug, form.head || null, form.members
+      );
+      setDeptDirty((prev) => ({ ...prev, [slug]: false }));
+      setDeptStaff((prev) => [
+        ...prev.filter((r) => r.department_slug !== slug),
+        ...saved,
+      ]);
       setDeptMsg('Department staff saved.');
       setTimeout(() => setDeptMsg(''), 4000);
     } catch (err) {
@@ -990,6 +1015,17 @@ export default function PrincipalDashboard() {
     } finally {
       setDeptSaving(null);
     }
+  };
+
+  // Leaving the tab with unsaved department edits asks before dropping them.
+  const goToTab = (next: Tab) => {
+    const hasUnsaved = Object.values(deptDirty).some(Boolean);
+    if (tab === 'manage-departments' && next !== 'manage-departments' && hasUnsaved) {
+      if (!window.confirm('You have unsaved department staff changes. Leave without saving?')) return;
+      // Drop the pending edits so the cards show what is actually saved.
+      setDeptDirty({});
+    }
+    setTab(next);
   };
 
   // Science practical marks entry state (one value per student per exam)
@@ -2228,12 +2264,13 @@ export default function PrincipalDashboard() {
     setNoticeError('');
     setNoticeMsg('');
     try {
-      await createNotice(teacher.teacher_id, password, noticeTitle, noticeContent, noticeCategory, noticeClass === 'all' ? '' : noticeClass);
+      await createNotice(teacher.teacher_id, password, noticeTitle, noticeContent, noticeCategory, noticeClass === 'all' ? '' : noticeClass, noticeAttachment);
       setNoticeMsg('Notice published successfully!');
       setNoticeTitle('');
       setNoticeContent('');
       setNoticeCategory('general');
       setNoticeClass('all');
+      setNoticeAttachment(null);
       loadNotices();
       setTimeout(() => setNoticeMsg(''), 4000);
     } catch (err) {
@@ -2525,7 +2562,7 @@ export default function PrincipalDashboard() {
           navigate('/teacher-profile');
           return;
         }
-        setTab(id as Tab);
+        goToTab(id as Tab);
       }}
     >
       {/* Overview */}
@@ -2590,7 +2627,7 @@ export default function PrincipalDashboard() {
                   return (
                     <button
                       key={a.id}
-                      onClick={() => setTab(a.id)}
+                      onClick={() => goToTab(a.id)}
                       className={`flex min-[420px]:flex-col items-center min-[420px]:items-start gap-2 min-[420px]:gap-2.5 p-3.5 sm:p-4 rounded-xl text-sm font-semibold transition-colors min-h-[48px] ${a.classes}`}
                     >
                       <Icon size={20} />
@@ -2608,7 +2645,7 @@ export default function PrincipalDashboard() {
                   Active Exams
                 </h2>
                 <button
-                  onClick={() => setTab('manage-exams')}
+                  onClick={() => goToTab('manage-exams')}
                   className="text-sm font-medium text-green-700 hover:text-green-800"
                 >
                   View all
@@ -2650,7 +2687,7 @@ export default function PrincipalDashboard() {
                 Latest Notices
               </h2>
               <button
-                onClick={() => setTab('manage-notices')}
+                onClick={() => goToTab('manage-notices')}
                 className="text-sm font-medium text-green-700 hover:text-green-800"
               >
                 Manage
@@ -3563,6 +3600,14 @@ export default function PrincipalDashboard() {
                       required
                     />
                   </div>
+                  <div className="form-group">
+                    <NoticeAttachmentField
+                      attachment={noticeAttachment}
+                      onChange={setNoticeAttachment}
+                      onError={setNoticeError}
+                      disabled={posting}
+                    />
+                  </div>
                   <button type="submit" disabled={posting} className="btn-primary w-full">
                     <FileText size={18} />
                     {posting ? 'Publishing...' : 'Publish Notice'}
@@ -3640,6 +3685,20 @@ export default function PrincipalDashboard() {
               </div>
             )}
 
+            {deptLoadError && (
+              <div className="bg-red-50 border border-red-100 text-red-600 text-sm p-4 rounded-xl flex flex-wrap items-center gap-2 animate-slide-down" role="alert">
+                <AlertCircle size={16} />
+                <span className="flex-1 min-w-0">Could not load the department staff: {deptLoadError}</span>
+                <button
+                  type="button"
+                  onClick={() => loadDeptStaff()}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-red-700 font-medium hover:bg-red-100"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {DEPARTMENT_NAV.map((section) => (
               <div key={section.group}>
                 <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">{section.group}</h3>
@@ -3660,10 +3719,13 @@ export default function PrincipalDashboard() {
                           <select
                             id={`dept-head-${item.slug}`}
                             value={form.head}
-                            onChange={(e) => setDeptForm((prev) => ({
-                              ...prev,
-                              [item.slug]: { head: e.target.value, members: (prev[item.slug]?.members || []).filter((m) => m !== e.target.value) },
-                            }))}
+                            onChange={(e) => {
+                              markDeptDirty(item.slug);
+                              setDeptForm((prev) => ({
+                                ...prev,
+                                [item.slug]: { head: e.target.value, members: (prev[item.slug]?.members || []).filter((m) => m !== e.target.value) },
+                              }));
+                            }}
                             className="input"
                             disabled={saving}
                           >
@@ -3685,18 +3747,21 @@ export default function PrincipalDashboard() {
                                   <input
                                     type="checkbox"
                                     checked={checked}
-                                    onChange={(e) => setDeptForm((prev) => {
-                                      const cur = prev[item.slug] || { head: '', members: [] };
-                                      return {
-                                        ...prev,
-                                        [item.slug]: {
-                                          ...cur,
-                                          members: e.target.checked
-                                            ? [...cur.members, t.teacher_id]
-                                            : cur.members.filter((m) => m !== t.teacher_id),
-                                        },
-                                      };
-                                    })}
+                                    onChange={(e) => {
+                                      markDeptDirty(item.slug);
+                                      setDeptForm((prev) => {
+                                        const cur = prev[item.slug] || { head: '', members: [] };
+                                        return {
+                                          ...prev,
+                                          [item.slug]: {
+                                            ...cur,
+                                            members: e.target.checked
+                                              ? [...cur.members, t.teacher_id]
+                                              : cur.members.filter((m) => m !== t.teacher_id),
+                                          },
+                                        };
+                                      });
+                                    }}
                                     className="w-5 h-5 rounded accent-teal-600 flex-shrink-0"
                                     disabled={saving}
                                   />
@@ -3711,12 +3776,18 @@ export default function PrincipalDashboard() {
                         </div>
                         <button
                           onClick={() => handleSaveDeptStaff(item.slug)}
-                          disabled={saving}
+                          disabled={saving || !deptLoaded}
                           className="btn-primary w-full"
                         >
                           <Check size={18} />
                           {saving ? 'Saving...' : 'Save Department Staff'}
                         </button>
+                        {!deptLoaded && (
+                          <p className="mt-2 text-xs text-gray-500">Reload the assignments above before saving.</p>
+                        )}
+                        {deptLoaded && deptDirty[item.slug] && !saving && (
+                          <p className="mt-2 text-xs text-amber-600">Unsaved changes</p>
+                        )}
                       </div>
                     );
                   })}
