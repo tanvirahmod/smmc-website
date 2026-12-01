@@ -411,6 +411,48 @@ function loadLogo(): Promise<LogoAsset | null> {
   return logoPromise;
 }
 
+let watermarkPromise: Promise<string | null> | null = null;
+
+/**
+ * A soft, single-colour crest for the page watermark: the paper (white) areas
+ * are made transparent and the ink is tinted college green, so the mark sits
+ * behind the wording without veiling it.
+ */
+function loadWatermark(): Promise<string | null> {
+  if (watermarkPromise) return watermarkPromise;
+  watermarkPromise = (async () => {
+    try {
+      if (typeof document === 'undefined') return null;
+      const logo = await loadLogo();
+      if (!logo) return null;
+      const image = await createImageBitmap(await (await fetch(logo.dataUrl)).blob());
+      const size = 300;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(image, 0, 0, size, size);
+      image.close?.();
+      const pixels = ctx.getImageData(0, 0, size, size);
+      const data = pixels.data;
+      for (let i = 0; i < data.length; i += 4) {
+        const alpha = data[i + 3] / 255;
+        const luma = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+        data[i] = 12;
+        data[i + 1] = 74;
+        data[i + 2] = 55;
+        data[i + 3] = Math.round(alpha * Math.pow(1 - luma, 3) * 255);
+      }
+      ctx.putImageData(pixels, 0, 0);
+      return canvas.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  })();
+  return watermarkPromise;
+}
+
 let measureContext: CanvasRenderingContext2D | null = null;
 
 function canvasWidthMm(text: string, pt: number, bold: boolean): number {
@@ -456,6 +498,7 @@ function shapedLineImage(text: string, pt: number, bold: boolean, color: string)
 export async function downloadTestimonialPDF(data: TestimonialData): Promise<void> {
   const { default: jsPDF } = await import('jspdf');
   const [unicodeReady, logo] = await Promise.all([loadUnicodeFont(), loadLogo()]);
+  const watermark = await loadWatermark();
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth(); // 210
@@ -558,13 +601,36 @@ export async function downloadTestimonialPDF(data: TestimonialData): Promise<voi
   doc.setLineWidth(0.3);
   doc.rect(9.4, 9.4, pageW - 18.8, pageH - 18.8);
 
+  // --- Watermark -------------------------------------------------------------
+  // A faint crest behind the wording. Drawn before anything else so the text,
+  // the details panel and the signature all stay on top of it.
+  if (watermark) {
+    try {
+      const size = 104;
+      doc.saveGraphicsState();
+      doc.setGState(doc.GState({ opacity: 0.13 }));
+      doc.addImage(watermark, 'PNG', cx - size / 2, 150 - size / 2, size, size, 'watermark');
+      doc.restoreGraphicsState();
+    } catch {
+      /* watermark is optional */
+    }
+  }
+
   // --- Masthead --------------------------------------------------------------
   // Crest kept at its own proportions, centred above the heading block.
   if (logo) {
     try {
       const crestH = 22;
       const crestW = Math.min(crestH * logo.ratio, 46);
-      doc.addImage(logo.dataUrl, 'PNG', cx - crestW / 2, 13.5, crestW, crestW / logo.ratio);
+      doc.addImage(
+        logo.dataUrl,
+        'PNG',
+        cx - crestW / 2,
+        13.5,
+        crestW,
+        crestW / logo.ratio,
+        'crest'
+      );
     } catch {
       /* crest is optional */
     }
