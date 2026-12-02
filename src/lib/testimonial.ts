@@ -372,6 +372,8 @@ interface LogoAsset {
   dataUrl: string;
   /** width / height, so the crest can be placed without stretching it. */
   ratio: number;
+  /** How jsPDF should read `dataUrl`. */
+  format: 'JPEG' | 'PNG';
 }
 
 let logoPromise: Promise<LogoAsset | null> | null = null;
@@ -384,8 +386,12 @@ function loadLogo(): Promise<LogoAsset | null> {
       const res = await fetch('/logo.png');
       if (!res.ok) return null;
       const blob = await res.blob();
-      // jsPDF stores rasters uncompressed, so cap the crest before embedding it
-      // — the full-size file would add megabytes to every download.
+      // The crest and the watermark are embedded as JPEG (DCTDecode) rather
+      // than raw RGB: every viewer, including the ones inside WhatsApp and
+      // mobile file previews, decodes a JPEG image, and the download is a
+      // fraction of the size of an uncompressed raster.
+      // Cap the crest before embedding it — the full-size file would add
+      // hundreds of kilobytes to every download.
       try {
         const bitmap = await createImageBitmap(blob);
         const ratio = bitmap.width / bitmap.height;
@@ -402,7 +408,7 @@ function loadLogo(): Promise<LogoAsset | null> {
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
           bitmap.close?.();
-          return { dataUrl: canvas.toDataURL('image/png'), ratio };
+          return { dataUrl: canvas.toDataURL('image/jpeg', 0.92), ratio, format: 'JPEG' };
         }
       } catch {
         /* fall back to the original file */
@@ -413,7 +419,7 @@ function loadLogo(): Promise<LogoAsset | null> {
       for (let i = 0; i < bytes.length; i += chunk) {
         binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
       }
-      return { dataUrl: `data:image/png;base64,${btoa(binary)}`, ratio: 1 };
+      return { dataUrl: `data:image/png;base64,${btoa(binary)}`, ratio: 1, format: 'PNG' };
     } catch {
       return null;
     }
@@ -444,6 +450,8 @@ function loadWatermark(): Promise<string | null> {
       const logo = await loadLogo();
       if (!logo) return null;
       const image = await createImageBitmap(await (await fetch(logo.dataUrl)).blob());
+      // (The crest may be a JPEG or, on the fallback path, a PNG; the browser
+      // decodes either.)
       const size = 300;
       const canvas = document.createElement('canvas');
       canvas.width = size;
@@ -468,7 +476,7 @@ function loadWatermark(): Promise<string | null> {
         data[i + 3] = 255;
       }
       ctx.putImageData(pixels, 0, 0);
-      return canvas.toDataURL('image/png');
+      return canvas.toDataURL('image/jpeg', 0.92);
     } catch {
       return null;
     }
@@ -632,7 +640,7 @@ export async function buildTestimonialPDF(data: TestimonialData): Promise<import
       const size = 104;
       // Already faded into its pixels (see loadWatermark), so no graphics-state
       // opacity is needed — that is what viewers were dropping.
-      doc.addImage(watermark, 'PNG', cx - size / 2, 150 - size / 2, size, size, 'watermark');
+      doc.addImage(watermark, 'JPEG', cx - size / 2, 150 - size / 2, size, size, 'watermark');
     } catch {
       /* watermark is optional */
     }
@@ -646,7 +654,7 @@ export async function buildTestimonialPDF(data: TestimonialData): Promise<import
       const crestW = Math.min(crestH * logo.ratio, 46);
       doc.addImage(
         logo.dataUrl,
-        'PNG',
+        logo.format,
         cx - crestW / 2,
         13.5,
         crestW,
