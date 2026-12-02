@@ -34,6 +34,7 @@ import {
   type TestimonialStatus,
 } from '@/lib/testimonial';
 import { shareTestimonialPDF } from '@/lib/testimonialShare';
+import { CREST_JPEG_DATA_URL } from '@/lib/crest';
 
 const PROGRAM_HINT: Record<TestimonialProgram, string> = {
   Honours: 'Four-year Honours degree under the National University, Bangladesh.',
@@ -451,7 +452,11 @@ export default function Testimonial() {
               <div className="p-4 sm:p-6 bg-gray-100">
                 <article className="bg-white rounded-lg shadow-soft border border-gray-200 px-4 sm:px-6 py-5 text-gray-800">
                   <header className="text-center">
-                    <img src="/logo.png" alt="" className="w-12 h-12 mx-auto mb-1.5 object-contain" />
+                    <img
+                      src={CREST_JPEG_DATA_URL}
+                      alt=""
+                      className="w-12 h-12 mx-auto mb-1.5 object-contain"
+                    />
                     {departmentLine && (
                       <p className="text-[11px] font-semibold text-green-800 leading-tight">{departmentLine}</p>
                     )}
