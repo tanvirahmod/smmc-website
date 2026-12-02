@@ -396,6 +396,10 @@ function loadLogo(): Promise<LogoAsset | null> {
         canvas.height = Math.max(1, Math.round(bitmap.height * scale));
         const ctx = canvas.getContext('2d');
         if (ctx) {
+          // Opaque, paper-white background: the certificate is printed on white
+          // paper, and an image with no alpha channel renders in every viewer.
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
           bitmap.close?.();
           return { dataUrl: canvas.toDataURL('image/png'), ratio };
@@ -420,10 +424,18 @@ function loadLogo(): Promise<LogoAsset | null> {
 let watermarkPromise: Promise<string | null> | null = null;
 
 /**
- * A soft, single-colour crest for the page watermark: the paper (white) areas
- * are made transparent and the ink is tinted college green, so the mark sits
- * behind the wording without veiling it.
+ * A soft, single-colour crest for the page watermark: the ink is tinted college
+ * green and faded to a pale tint, so the mark sits behind the wording without
+ * veiling it.
+ *
+ * The paper is white, so the fade is baked into the pixels rather than left to
+ * a PDF alpha mask: mobile viewers (WhatsApp, some Android and iOS previews)
+ * ignore `/SMask` and `/ca`, which made the crest and the watermark vanish from
+ * the certificate when it was opened from the WhatsApp link. An opaque image
+ * renders everywhere.
  */
+const WATERMARK_OPACITY = 0.13;
+
 function loadWatermark(): Promise<string | null> {
   if (watermarkPromise) return watermarkPromise;
   watermarkPromise = (async () => {
@@ -438,17 +450,22 @@ function loadWatermark(): Promise<string | null> {
       canvas.height = size;
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
+      // Start from the paper colour so nothing has to be transparent later.
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, size, size);
       ctx.drawImage(image, 0, 0, size, size);
       image.close?.();
       const pixels = ctx.getImageData(0, 0, size, size);
       const data = pixels.data;
+      const tint: [number, number, number] = [12, 74, 55];
       for (let i = 0; i < data.length; i += 4) {
         const alpha = data[i + 3] / 255;
         const luma = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
-        data[i] = 12;
-        data[i + 1] = 74;
-        data[i + 2] = 55;
-        data[i + 3] = Math.round(alpha * Math.pow(1 - luma, 3) * 255);
+        const ink = alpha * Math.pow(1 - luma, 3) * WATERMARK_OPACITY;
+        for (let channel = 0; channel < 3; channel += 1) {
+          data[i + channel] = Math.round(255 - ink * (255 - tint[channel]));
+        }
+        data[i + 3] = 255;
       }
       ctx.putImageData(pixels, 0, 0);
       return canvas.toDataURL('image/png');
@@ -613,10 +630,9 @@ export async function buildTestimonialPDF(data: TestimonialData): Promise<import
   if (watermark) {
     try {
       const size = 104;
-      doc.saveGraphicsState();
-      doc.setGState(doc.GState({ opacity: 0.13 }));
+      // Already faded into its pixels (see loadWatermark), so no graphics-state
+      // opacity is needed — that is what viewers were dropping.
       doc.addImage(watermark, 'PNG', cx - size / 2, 150 - size / 2, size, size, 'watermark');
-      doc.restoreGraphicsState();
     } catch {
       /* watermark is optional */
     }
