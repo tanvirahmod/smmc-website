@@ -378,14 +378,27 @@ interface LogoAsset {
 
 let logoPromise: Promise<LogoAsset | null> | null = null;
 
+/**
+ * Decodes an image through an <img> element.
+ *
+ * `createImageBitmap` is missing from older iOS Safari, where calling it threw
+ * and left the certificate with no crest and no watermark at all; an <img> is
+ * supported everywhere the certificate can be built.
+ */
+function loadImageElement(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error(`Could not load ${url}`));
+    image.src = url;
+  });
+}
+
 /** The crest as a data URL, ready for jsPDF. */
 function loadLogo(): Promise<LogoAsset | null> {
   if (logoPromise) return logoPromise;
   logoPromise = (async () => {
     try {
-      const res = await fetch('/logo.png');
-      if (!res.ok) return null;
-      const blob = await res.blob();
       // The crest and the watermark are embedded as JPEG (DCTDecode) rather
       // than raw RGB: every viewer, including the ones inside WhatsApp and
       // mobile file previews, decodes a JPEG image, and the download is a
@@ -393,27 +406,30 @@ function loadLogo(): Promise<LogoAsset | null> {
       // Cap the crest before embedding it — the full-size file would add
       // hundreds of kilobytes to every download.
       try {
-        const bitmap = await createImageBitmap(blob);
-        const ratio = bitmap.width / bitmap.height;
+        const image = await loadImageElement('/logo.png');
+        const width = image.naturalWidth;
+        const height = image.naturalHeight;
+        const ratio = width / height;
         const max = 256;
-        const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+        const scale = Math.min(1, max / Math.max(width, height));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
         const ctx = canvas.getContext('2d');
         if (ctx) {
           // Opaque, paper-white background: the certificate is printed on white
           // paper, and an image with no alpha channel renders in every viewer.
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-          bitmap.close?.();
+          ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
           return { dataUrl: canvas.toDataURL('image/jpeg', 0.92), ratio, format: 'JPEG' };
         }
       } catch {
         /* fall back to the original file */
       }
-      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const res = await fetch('/logo.png');
+      if (!res.ok) return null;
+      const bytes = new Uint8Array(await (await res.blob()).arrayBuffer());
       let binary = '';
       const chunk = 0x8000;
       for (let i = 0; i < bytes.length; i += chunk) {
@@ -449,9 +465,7 @@ function loadWatermark(): Promise<string | null> {
       if (typeof document === 'undefined') return null;
       const logo = await loadLogo();
       if (!logo) return null;
-      const image = await createImageBitmap(await (await fetch(logo.dataUrl)).blob());
-      // (The crest may be a JPEG or, on the fallback path, a PNG; the browser
-      // decodes either.)
+      const image = await loadImageElement(logo.dataUrl);
       const size = 300;
       const canvas = document.createElement('canvas');
       canvas.width = size;
@@ -462,7 +476,6 @@ function loadWatermark(): Promise<string | null> {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, size, size);
       ctx.drawImage(image, 0, 0, size, size);
-      image.close?.();
       const pixels = ctx.getImageData(0, 0, size, size);
       const data = pixels.data;
       const tint: [number, number, number] = [12, 74, 55];
