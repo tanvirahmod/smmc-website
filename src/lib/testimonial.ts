@@ -6,6 +6,8 @@
  * and either download it or send the details to the college office on WhatsApp.
  */
 
+import { CREST_ASPECT_RATIO, CREST_JPEG_DATA_URL } from './crest';
+
 export const COLLEGE_NAME = 'Sufia Motin Mohila College';
 export const COLLEGE_ADDRESS = 'Jatrapasha (3351), Baniachong, Habiganj';
 /** Institution identifiers printed on the testimonial letterhead. */
@@ -394,52 +396,24 @@ function loadImageElement(url: string): Promise<HTMLImageElement> {
   });
 }
 
-/** The crest as a data URL, ready for jsPDF. */
+/**
+ * The crest as a data URL, ready for jsPDF.
+ *
+ * The bytes ship inside the bundle instead of being fetched from
+ * `/logo.png` while the certificate is built: one failed image request (an
+ * offline moment, a blocker, a stale cached page) used to leave the
+ * certificate with no crest — and, since the watermark is derived from the
+ * crest, no watermark either. The embedded copy is the same 256 px,
+ * paper-white JPEG the PDF used to embed.
+ */
 function loadLogo(): Promise<LogoAsset | null> {
-  if (logoPromise) return logoPromise;
-  logoPromise = (async () => {
-    try {
-      // The crest and the watermark are embedded as JPEG (DCTDecode) rather
-      // than raw RGB: every viewer, including the ones inside WhatsApp and
-      // mobile file previews, decodes a JPEG image, and the download is a
-      // fraction of the size of an uncompressed raster.
-      // Cap the crest before embedding it — the full-size file would add
-      // hundreds of kilobytes to every download.
-      try {
-        const image = await loadImageElement('/logo.png');
-        const width = image.naturalWidth;
-        const height = image.naturalHeight;
-        const ratio = width / height;
-        const max = 256;
-        const scale = Math.min(1, max / Math.max(width, height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(width * scale));
-        canvas.height = Math.max(1, Math.round(height * scale));
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          // Opaque, paper-white background: the certificate is printed on white
-          // paper, and an image with no alpha channel renders in every viewer.
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-          return { dataUrl: canvas.toDataURL('image/jpeg', 0.92), ratio, format: 'JPEG' };
-        }
-      } catch {
-        /* fall back to the original file */
-      }
-      const res = await fetch('/logo.png');
-      if (!res.ok) return null;
-      const bytes = new Uint8Array(await (await res.blob()).arrayBuffer());
-      let binary = '';
-      const chunk = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunk) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-      }
-      return { dataUrl: `data:image/png;base64,${btoa(binary)}`, ratio: 1, format: 'PNG' };
-    } catch {
-      return null;
-    }
-  })();
+  if (!logoPromise) {
+    logoPromise = Promise.resolve({
+      dataUrl: CREST_JPEG_DATA_URL,
+      ratio: CREST_ASPECT_RATIO,
+      format: 'JPEG',
+    });
+  }
   return logoPromise;
 }
 
