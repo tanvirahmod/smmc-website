@@ -1,0 +1,13 @@
+# Netlify serves the built SPA from `dist`, and this file is copied there by
+# Vite. The HTML shell must never be served stale from the edge: it is what
+# names the hashed bundle, so a cached copy kept an old build running after a
+# deploy — including the old certificate PDF that shipped without its crest.
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+  Netlify-CDN-Cache-Control: no-cache
+
+# Hashed assets never change under a given name, so they can be cached hard.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+  Netlify-CDN-Cache-Control: public, max-age=31536000, immutable
